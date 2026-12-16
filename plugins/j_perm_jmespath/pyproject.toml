@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "j-perm-jmespath"
-version = "1.0.0"
+dynamic = ["version"]
 description = "JMESPath queries (${? ...}) inside j-perm templates"
 authors = [{ name = "Roman", email = "kuschanow@gmail.com" }]
 readme = "README.md"
@@ -12,9 +12,18 @@ requires-python = ">=3.10"
 license = { text = "MIT" }
 keywords = ["json", "jmespath", "transformation", "j-perm"]
 classifiers = [
-    "Programming Language :: Python :: 3",
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Libraries",
     "Typing :: Typed",
 ]
 dependencies = [
@@ -38,6 +47,9 @@ source = ["src/j_perm_jmespath"]
 
 [tool.coverage.report]
 fail_under = 100
+
+[tool.setuptools.dynamic]
+version = { attr = "j_perm_jmespath.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -24,13 +24,15 @@ can pass your own ``jmespath.Options`` (e.g. with ``custom_functions``).
 """
 from __future__ import annotations
 
+__version__ = "1.0.0"
+
 import copy
 from typing import Any, Optional
 
 import jmespath
 from jmespath import functions as _jp_funcs
 
-__all__ = ["JmesPathPlugin", "BuiltinFunctions", "make_resolver", "DEFAULT_OPTIONS"]
+__all__ = ["__version__", "JmesPathPlugin", "BuiltinFunctions", "make_resolver", "DEFAULT_OPTIONS"]
 
 
 class BuiltinFunctions(_jp_funcs.Functions):

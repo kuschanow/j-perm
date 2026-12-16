@@ -23,6 +23,8 @@ Quick start::
         source={}, dest={},
     )
 """
+__version__ = "1.0.0"
+
 from .constructs import build_sql_specials
 from .constructs_write import build_sql_write_specials
 from .dialect import PLACEHOLDER, RenderOptions
@@ -37,6 +39,7 @@ from .pipeline import (
 from .render import fragment, is_fragment, is_query, render
 
 __all__ = [
+    "__version__",
     "SqlPlugin",
     "SqlWritePlugin",
     "RenderOptions",
