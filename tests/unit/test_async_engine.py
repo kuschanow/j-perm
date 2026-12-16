@@ -11,6 +11,7 @@ import pytest
 
 from j_perm import Limits, build_default_async_engine, build_default_engine
 from j_perm.handlers.function import JPermError
+from j_perm.errors import LimitRecursionError, LimitRuntimeError, LimitTimeoutError, LimitValueError  # noqa: F401
 
 
 @pytest.fixture
@@ -248,8 +249,8 @@ class TestAsyncForeach:
                 {"op": "set", "path": "/x", "value": {"$div": [1, 0]}}]}, dest={"keep": 1})
 
     async def test_size_limit(self):
-        aeng = build_default_async_engine(limits=Limits(max_foreach_items=2))
-        with pytest.raises(ValueError):
+        aeng = build_default_async_engine(limits=Limits(ops={'max_foreach_items': 2}))
+        with pytest.raises(LimitValueError):
             await run(aeng, {"op": "foreach", "in_value": [1, 2, 3], "do": []})
 
     async def test_return_propagates(self, aeng):
@@ -327,10 +328,10 @@ class TestAsyncControl:
     async def test_while_break_continue_maxiter_rollback(self, aeng):
         r = await run(aeng, {"op": "while", "cond": True, "do": [{"$break": None}]}, dest={"k": 1})
         assert r == {"k": 1}
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="requires 'cond' or 'path'"):
             await run(aeng, {"op": "while", "do": [{"op": "set", "path": "/x", "value": 1}]})
-        aeng2 = build_default_async_engine(limits=Limits(max_loop_iterations=2))
-        with pytest.raises(RuntimeError):
+        aeng2 = build_default_async_engine(limits=Limits(ops={'max_loop_iterations': 2}))
+        with pytest.raises(LimitRuntimeError):
             await run(aeng2, {"op": "while", "cond": True, "do": [
                 {"op": "set", "path": "/n", "value": 1}]})
 
@@ -441,8 +442,9 @@ class TestAsyncFunctions:
              "on_failure": [{"op": "set", "path": "/handled", "value": True}]},
             {"op": "set", "path": "/x", "value": {"$func": "f"}},
         ]
-        # on_failure shares the caller dest (no deepcopy), matching the sync handler.
-        assert await run(aeng, spec) == {"handled": True, "x": {"handled": True}}
+        # on_failure runs like the body (context "copy"): its writes stay in the
+        # function's own dest, which is the call's result
+        assert await run(aeng, spec) == {"x": {"handled": True}}
 
     async def test_invalid_context(self, aeng):
         spec = [
@@ -465,12 +467,12 @@ class TestAsyncFunctions:
             await run(aeng, {"op": "set", "path": "/x", "value": {"$func": "nope"}})
 
     async def test_recursion_limit(self):
-        aeng = build_default_async_engine(limits=Limits(max_function_recursion_depth=5))
+        aeng = build_default_async_engine(limits=Limits(run={'max_function_recursion_depth': 5}))
         spec = [
             {"$def": "loop", "body": [{"$func": "loop"}]},
             {"$func": "loop"},
         ]
-        with pytest.raises(RecursionError, match="recursion depth.*exceeded maximum"):
+        with pytest.raises(LimitRecursionError, match="recursion depth.*exceeded maximum"):
             await run(aeng, spec)
 
     async def test_raise_uncaught(self, aeng):
@@ -562,8 +564,8 @@ class TestAsyncConstructs:
                 await self._val(aeng, {op: "notalist"})
 
     async def test_arithmetic_limits(self):
-        aeng = build_default_async_engine(limits=Limits(add_max_number_result=10))
-        with pytest.raises(ValueError):
+        aeng = build_default_async_engine(limits=Limits(ops={'add_max_number_result': 10}))
+        with pytest.raises(LimitValueError):
             await self._val(aeng, {"$add": [9, 9]})
 
     async def test_round(self, aeng):
@@ -645,7 +647,7 @@ class TestAsyncConstructs:
 
 class TestBuilders:
     async def test_custom_specials_path(self):
-        # Passing specials=... skips _default_specials in both builders.
+        # An empty construct set still runs operations.
         eng = build_default_async_engine(constructs={})
         assert await run(eng, {"op": "set", "path": "/x", "value": 1}) == {"x": 1}
 

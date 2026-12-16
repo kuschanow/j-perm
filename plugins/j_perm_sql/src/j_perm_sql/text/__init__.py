@@ -3,7 +3,7 @@
 Independent of the core j-perm text parser — this package ships its own
 standalone SQL lexer/parser in ``_generated/`` (no ``langforge`` at runtime;
 regenerate with ``scripts/regen_sql_grammar.py``).  Wiring lives in
-``install_sql`` / ``install_sql_write``.
+:class:`~j_perm_sql.SqlPlugin` / :class:`~j_perm_sql.SqlWritePlugin`.
 """
 from __future__ import annotations
 

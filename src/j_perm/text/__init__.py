@@ -3,8 +3,8 @@
 Public surface:
 
 * :func:`parse_text` — parse a source string into a list of op-dicts.
-* :func:`register_text_stage` — register :class:`ParseTextStage` on an engine's
-  main pipeline (used by the ``text_syntax`` flag of the engine builders).
+* :class:`ParseTextStage` — the main-pipeline stage that parses string steps
+  (the builder registers it as ``parse_text``).
 
 The runtime depends only on the committed standalone modules in
 ``_generated/`` (no ``langforge`` import) plus the hand-written
@@ -14,16 +14,21 @@ The runtime depends only on the committed standalone modules in
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Any, List
+from typing import Any, List, Optional
 
 from ..errors import JPermError
 from . import transform as _t
+from .functions import (
+    CORE_TEXT_FUNCTIONS, TextFunction, TextFunctions, caster_function, default_text_functions,
+)
 from ._generated import lexer as _lexer
 from ._generated import parser as _parser
 
 __all__ = [
-    "parse_text", "parse_expr", "register_text_stage",
-    "ParseTextStage", "TextSyntaxError", "tokenize", "parse_tokens",
+    "parse_text", "parse_expr",
+    "TextFunction", "TextFunctions", "CORE_TEXT_FUNCTIONS", "caster_function",
+    "default_text_functions",
+    "ParseTextStage", "TextStageMatcher", "TextSyntaxError", "tokenize", "parse_tokens",
 ]
 
 
@@ -55,7 +60,7 @@ _EXPR_START = {"INT", "FLOAT", "STRING", "POINTER", "IDENT", "'$('", "'('", "'['
                "'serialize'", "'deserialize'", "'encode'", "'decode'", "'hash'"}
 _STMT_START = {"POINTER", "IDENT", "'if'", "'foreach'", "'while'", "'do'", "'try'", "'def'",
                "'return'", "'raise'", "'break'", "'continue'", "'exit'", "'exec'", "'del'",
-               "'assert'", "'op'", "'raw'"}
+               "'assert'", "'raw'", "'{'"}
 _OPERATORS = {"'+'", "'-'", "'*'", "'/'", "'%'", "'**'", "'=='", "'!='", "'<'", "'<='",
               "'>'", "'>='", "'and'", "'or'", "'in'", "'?'", "'??'"}
 
@@ -143,11 +148,12 @@ def tokenize(lexer_mod: Any, src: str) -> list:
         return [t for t in lexer_mod.Lexer().tokenize(src) if t.type != "EOF"]
     except ValueError as exc:
         import re
-        m = re.search(r"at (\d+):(\d+): '(.)", str(exc))
+        # the lexer reports the rest of the input as a Python repr: 'x…' or "'…"
+        m = re.search(r"""at (\d+):(\d+): (?:'(.)|"(.))""", str(exc))
         if m is None:  # pragma: no cover - the generated lexer always reports a location
             raise TextSyntaxError(f"invalid input: {exc}") from None
         raise TextSyntaxError(
-            f"unexpected character {m.group(3)!r}",
+            f"unexpected character {m.group(3) or m.group(4)!r}",
             line=int(m.group(1)), col=int(m.group(2)), source=src,
         ) from None
 
@@ -171,7 +177,7 @@ def parse_tokens(parser_mod: Any, tokens: list, src: str):
         line, col = tok.position.line, tok.position.col
         what = f"unexpected {_describe(tok)}"
         if tok.value == ":" and "'{'" in expected:
-            hint = " -- blocks use braces: `if cond { ... }` (indentation blocks were removed in 2.0)"
+            hint = " -- blocks use braces, not indentation: `if cond { ... }`"
     else:
         lines = src.split("\n")
         line, col = len(lines), len(lines[-1]) + 1
@@ -181,49 +187,53 @@ def parse_tokens(parser_mod: Any, tokens: list, src: str):
     raise TextSyntaxError(msg, line=line, col=col, source=src, expected=expected) from None
 
 
-def parse_text(src: str) -> List[Any]:
+def _run_transform(fn, tree, src, functions):
+    token = _t._FUNCTIONS.set(functions)
+    try:
+        return fn(tree)
+    except _t.TransformError as exc:
+        raise TextSyntaxError(str(exc), line=exc.line, col=exc.col, source=src) from None
+    finally:
+        _t._FUNCTIONS.reset(token)
+
+
+@lru_cache(maxsize=256)
+def _parse_text_cached(src: str, functions: TextFunctions) -> tuple:
+    tokens = tokenize(_lexer, src)
+    tree = parse_tokens(_parser, tokens, src)
+    return tuple(_run_transform(_t.transform, tree, src, functions))
+
+
+def parse_text(src: str, functions: Optional[TextFunctions] = None) -> List[Any]:
     """Parse *src* (one or more statements) into a list of op-dicts.
 
     Statements are separated by newlines or ``;``; blocks are ``{ ... }``.
+    *functions* is the table of ``name(…)`` functions (default: the core
+    functions and casters; an engine passes its own, with those of plugins).
     Raises :class:`TextSyntaxError` with the line/column of the first bad token.
+    Results are cached by source and table; a fresh deep copy is returned.
     """
-    tokens = tokenize(_lexer, src)
-    return _t.transform(parse_tokens(_parser, tokens, src))
+    import copy
+    return copy.deepcopy(list(_parse_text_cached(src, functions if functions is not None else default_text_functions())))
 
 
 @lru_cache(maxsize=1024)
-def _parse_expr_cached(src: str):
+def _parse_expr_cached(src: str, functions: TextFunctions):
     tokens = tokenize(_lexer, src)
     marker = _lexer._Token("EXPR_MODE", "", _lexer._Position(1, 1, 0))
-    return _t.transform_expr(parse_tokens(_parser, [marker] + tokens, src))
+    tree = parse_tokens(_parser, [marker] + tokens, src)
+    return _run_transform(_t.transform_expr, tree, src, functions)
 
 
-def parse_expr(src: str) -> Any:
+def parse_expr(src: str, functions: Optional[TextFunctions] = None) -> Any:
     """Parse a single text-syntax *expression* into a j-perm value.
 
     ``parse_expr("$(/price) * 2")`` → ``{"$mul": [{"$ref": "/price"}, 2]}``.
-    Results are cached by source string; a fresh deep copy is returned.
+    Results are cached by source and table; a fresh deep copy is returned.
     """
     import copy
-    return copy.deepcopy(_parse_expr_cached(src))
-
-
-def register_text_stage(engine, *, priority: int = 1000) -> None:
-    """Register :class:`ParseTextStage` on *engine*'s main pipeline.
-
-    Idempotent-ish: callers (the engine builders) invoke this once when
-    ``text_syntax=True``.  Uses the existing ``StageRegistry`` — no new engine API.
-    """
-    from ..core import StageNode
-    from .stage import ParseTextStage, TextStageMatcher
-
-    engine.main_pipeline.stages.register(StageNode(
-        name="parse_text",
-        priority=priority,
-        matcher=TextStageMatcher(),
-        processor=ParseTextStage(),
-    ))
+    return copy.deepcopy(_parse_expr_cached(src, functions if functions is not None else default_text_functions()))
 
 
 # Re-export for convenience / typing.
-from .stage import ParseTextStage  # noqa: E402  (after parse_text to avoid cycle)
+from .stage import ParseTextStage, TextStageMatcher  # noqa: E402  (after parse_text to avoid cycle)

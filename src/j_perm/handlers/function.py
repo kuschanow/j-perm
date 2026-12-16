@@ -1,7 +1,7 @@
 from typing import Any
 
-from ..core import ActionHandler, ActionMatcher, Compound, CompiledSpec, ExecutionContext
-from ..errors import JPermError, LimitRecursionError, python_stack_exhausted
+from ..core import ActionHandler, catching, ActionMatcher, Compound, CompiledSpec, ExecutionContext
+from ..errors import FATAL_ERRORS, JPermError, LimitRecursionError, python_stack_exhausted
 from .signals import ReturnSignal, ExitSignal
 
 
@@ -24,6 +24,25 @@ class CallMatcher(ActionMatcher):
 #: metadata key: stack of the contexts that called the functions now running.
 #: One list shared by every copy of the run's metadata (see Engine.process_value).
 CALLERS_KEY = "_function_callers"
+
+
+_STEP_KEEP = object()   # a step call that leaves the caller's document alone
+
+
+def _context_args(context: str, function_name: str) -> dict:
+    """``ctx.copy`` arguments for a function's ``context`` option."""
+    if context == "new":
+        return {"new_dest": {}}
+    if context == "shared":
+        return {}
+    if context == "copy":
+        return {"deepcopy_dest": True}
+    raise ValueError(f"Invalid context option '{context}' in function definition '{function_name}'")
+
+
+def _error_args(exc: BaseException) -> dict:
+    """What ``on_failure`` / ``except`` see in ``args:`` about the error."""
+    return {"_error_type": type(exc).__name__, "_error_message": str(exc)}
 
 
 def _caller(ctx: ExecutionContext) -> ExecutionContext:
@@ -68,52 +87,44 @@ class DefHandler(ActionHandler, Compound):
         return_path = step.get("return")
         on_failure = step.get("on_failure", None)
         context = step.get("context", "copy")
+        copy_args = _context_args(context, function_name)
 
-        def function(*args):
+        def run(actions: Any, compiled: Any, args: tuple, extra: dict, as_step: bool) -> Any:
+            # body and on_failure run alike: a fresh call frame derived from
+            # the caller (its sandbox applies), dest per ``context``
+            ctx_copy = _caller(ctx).copy(
+                new_temp_read_only={**dict(zip(params, args)), **extra},
+                new_call=True, **copy_args)
+            try:
+                if compiled is not None:
+                    result = compiled.run(ctx_copy)
+                else:
+                    result = ctx.engine.apply_to_context(actions, ctx_copy)
+            except ReturnSignal as e:
+                result = e.value
+                returned = True
+            else:
+                returned = False
+            if as_step:   # the frame's document, not the returned value
+                return _STEP_KEEP if context == "new" else ctx_copy.dest
+            if return_path and not returned:
+                return ctx.engine.processor.get(return_path, ctx.copy(new_source=result))
+            return result
+
+        def function(*args, as_step: bool = False):
             if len(args) != len(params):
                 raise ValueError(f"Expected {len(params)} arguments, got {len(args)} for function '{function_name}'")
             try:
-                call_ctx = _caller(ctx)
-
-                copy_args = {}
-                if context == "new":
-                    copy_args = {"new_dest": {}}
-                elif context == "shared":
-                    copy_args = {}
-                elif context == "copy":
-                    copy_args = {"deepcopy_dest": True}
-                else:
-                    raise ValueError(f"Invalid context option '{context}' in function definition '{function_name}'")
-
-                ctx_copy = call_ctx.copy(
-                    new_temp_read_only={param: arg for param, arg in zip(params, args)},
-                    new_call=True,
-                    **copy_args
-                )
-                if compiled_body is not None:
-                    result = compiled_body.run(ctx_copy)
-                else:
-                    result = ctx.engine.apply_to_context(body, ctx_copy)
-                if return_path:
-                    temp_ctx = ctx.copy(new_source=result)
-                    return ctx.engine.processor.get(return_path, temp_ctx)
-                return result
-            except ReturnSignal as e:
-                return e.value
-            except ExitSignal:
-                raise  # $exit unwinds the whole script — bypass on_failure
-            except Exception as e:
                 if on_failure is not None:
-                    call_ctx = _caller(ctx)
-                    ctx_copy = call_ctx.copy(
-                        new_temp_read_only={param: arg for param, arg in zip(params, args)},
-                        new_call=True,
-                    )
-                    if compiled_on_failure is not None:
-                        return compiled_on_failure.run(ctx_copy)
-                    return ctx.engine.apply_to_context(on_failure, ctx_copy)
-                else:
-                    raise e
+                    with catching(_caller(ctx)):   # its frame sees the body's leftovers
+                        return run(body, compiled_body, args, {}, as_step)
+                return run(body, compiled_body, args, {}, as_step)
+            except (ExitSignal, *FATAL_ERRORS):
+                raise  # $exit, sandbox denials and limits are not failures to handle
+            except Exception as e:
+                if on_failure is None:
+                    raise
+                return run(on_failure, compiled_on_failure, args, _error_args(e), as_step)
 
         return function
 
@@ -132,6 +143,23 @@ class DefHandler(ActionHandler, Compound):
         return ctx.dest
 
 
+class CallStepHandler(ActionHandler):
+    """A ``$func`` call used as a *step* (a procedure call).
+
+    The function's changes to the document are applied — with ``context:
+    "copy"`` (the default) only if it finishes without an error, which makes
+    it transactional; with ``"shared"`` they happen in place; with ``"new"``
+    the caller's document is untouched.  A ``$return`` value is ignored.
+    """
+
+    def __init__(self, call: "CallHandler") -> None:
+        self.call = call
+
+    def execute(self, step: Any, ctx: ExecutionContext) -> Any:
+        dest = self.call.execute(step, ctx, as_step=True)
+        return ctx.dest if dest is _STEP_KEEP else dest
+
+
 class CallHandler(ActionHandler):
     """``$func: <function_name>``: Calls a previously defined function.
 
@@ -144,7 +172,7 @@ class CallHandler(ActionHandler):
     * ``args``: An optional list of arguments to pass to the function. If not provided, the function will be called with no arguments.
     """
 
-    def execute(self, step: Any, ctx: ExecutionContext) -> Any:
+    def execute(self, step: Any, ctx: ExecutionContext, *, as_step: bool = False) -> Any:
         function_name = step["$func"]
         raw_args = step.get("args", [])
         functions = ctx.metadata.get("__functions__", {})
@@ -172,10 +200,8 @@ class CallHandler(ActionHandler):
             callers = ctx.metadata.setdefault(CALLERS_KEY, [])
             callers.append(ctx)  # the body runs with the caller's context (and sandbox)
             try:
-                return function(*args)
-            except RecursionError as e:
-                if isinstance(e, LimitRecursionError):
-                    raise
+                return function(*args, as_step=as_step) if as_step else function(*args)
+            except RecursionError:          # CPython's own stack ran out first
                 raise python_stack_exhausted(len(call_stack)) from None
             finally:
                 callers.pop()

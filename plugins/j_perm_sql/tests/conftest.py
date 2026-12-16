@@ -1,8 +1,8 @@
 """Shared fixtures for the j_perm_sql test-suite."""
 import pytest
-from j_perm import ExecutionContext, build_default_engine
+from j_perm import EngineBuilder, ExecutionContext, build_default_engine
 
-from j_perm_sql import RenderOptions, install_sql, install_sql_write
+from j_perm_sql import RenderOptions, SqlPlugin, SqlWritePlugin
 from j_perm_sql.handler import SqlRenderer
 from j_perm_sql.pipeline import (
     SQL_PIPELINE_NAME,
@@ -64,14 +64,13 @@ def write_engine():
     Returns ``(engine, calls)`` where *calls* accumulates ``(sql, params)``.
     """
     def _make(*, paramstyle="qmark", dialect=None, result=None, op="sql_write"):
-        engine = build_default_engine()
         calls = []
 
         def executor(sql, params):
             calls.append((sql, params))
             return result if result is not None else {"rowcount": 1}
 
-        install_sql_write(engine, executor, paramstyle=paramstyle, dialect=dialect, op=op)
+        engine = EngineBuilder().use(SqlWritePlugin(executor, paramstyle=paramstyle, dialect=dialect, op=op)).build()
         return engine, calls
 
     return _make
@@ -84,14 +83,13 @@ def sql_engine():
     Returns ``(engine, calls)`` where *calls* accumulates ``(sql, params)``.
     """
     def _make(*, paramstyle="qmark", dialect=None, result=None, op="sql"):
-        engine = build_default_engine()
         calls = []
 
         def executor(sql, params):
             calls.append((sql, params))
             return result if result is not None else {"rows": []}
 
-        install_sql(engine, executor, paramstyle=paramstyle, dialect=dialect, op=op)
+        engine = EngineBuilder().use(SqlPlugin(executor, paramstyle=paramstyle, dialect=dialect, op=op)).build()
         return engine, calls
 
     return _make

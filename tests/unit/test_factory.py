@@ -135,7 +135,7 @@ class TestBuildDefaultEngine:
 
     def test_value_max_depth_parameter(self):
         """Can set custom value_max_depth."""
-        engine = build_default_engine(limits=Limits(value_max_depth=5))
+        engine = build_default_engine(limits=Limits(run={'value_max_depth': 5}))
 
         # Engine should work normally
         result = engine.apply(

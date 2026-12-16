@@ -4,9 +4,11 @@ Everything j-perm raises on purpose derives from :class:`JPermError`:
 
 * :class:`JPermError` — the base class; also what ``$raise`` raises.
 * :class:`LimitExceededError` — a resource / DoS limit (see ``Limits``) was hit.
-  Each concrete subclass *also* derives from the built-in exception the limit
-  raised before 2.0 (``ValueError``, ``RuntimeError``, ``RecursionError``,
-  ``TimeoutError``), so existing ``except`` clauses keep working.
+  A branch of its own: no limit error is a ``ValueError``, ``RuntimeError``,
+  ``RecursionError`` or ``TimeoutError``, so ``except ValueError`` around a run
+  never mistakes a hit limit for bad input.  Subclasses name the kind of
+  limit: size (:class:`LimitValueError`), count (:class:`LimitRuntimeError`),
+  depth (:class:`LimitRecursionError`), time (:class:`LimitTimeoutError`).
 * :class:`~j_perm.text.TextSyntaxError` — text syntax that does not parse
   (also a :class:`SyntaxError`).
 
@@ -68,19 +70,19 @@ class LimitExceededError(JPermError):
     """A configured resource limit was exceeded (catch this for all limits)."""
 
 
-class LimitValueError(LimitExceededError, ValueError):
+class LimitValueError(LimitExceededError):
     """A size / magnitude limit (string length, item count, number size)."""
 
 
-class LimitRuntimeError(LimitExceededError, RuntimeError):
+class LimitRuntimeError(LimitExceededError):
     """An execution-count limit (``max_operations``, loop iterations)."""
 
 
-class LimitRecursionError(LimitExceededError, RecursionError):
+class LimitRecursionError(LimitExceededError):
     """A depth limit (function recursion, value evaluation depth)."""
 
 
-class LimitTimeoutError(LimitExceededError, TimeoutError):
+class LimitTimeoutError(LimitExceededError):
     """A time limit (regex timeout)."""
 
 
@@ -88,7 +90,7 @@ def python_stack_exhausted(depth: int) -> LimitRecursionError:
     """The error used when CPython's own stack runs out before j-perm's limit."""
     return LimitRecursionError(
         f"function nesting depth {depth} exhausted the Python stack; lower "
-        f"Limits.max_function_recursion_depth or raise sys.setrecursionlimit()"
+        f"Limits(run={{'max_function_recursion_depth': ...}}) or raise sys.setrecursionlimit()"
     )
 
 

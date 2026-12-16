@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from j_perm import EngineBuilder, ExecutionContext
-from j_perm.errors import AccessDeniedError, FATAL_ERRORS, NamespaceError
+from j_perm import EngineBuilder, ExecutionContext, build_default_engine
+from j_perm.errors import AccessDeniedError, FATAL_ERRORS, NamespaceError, PathNotFoundError
 from j_perm.namespaces import Namespace, NamespaceTable
 from j_perm.sandbox import NameRestriction, PathRestriction, Restriction, _segments
 
@@ -162,7 +162,7 @@ class TestNamespaceModel:
     """Built-ins and custom namespaces are the same kind of object."""
 
     def test_builtins_are_ordinary_registrations(self):
-        eng = EngineBuilder().exclude("temp").build()
+        eng = EngineBuilder().remove_namespace("temp").build()
         with pytest.raises(NamespaceError, match="unknown namespace 'temp'"):
             eng.apply({"temp:/x": 1}, source={}, dest={})
         # re-register a built-in with other aliases
@@ -446,7 +446,9 @@ class TestKinds:
         assert run(eng, {"$sandbox": DENY_SECRETS}) == {}
 
     def test_restored_after_error(self, eng):
-        spec = [{"op": "try", "do": [sandboxed({"/x": "${secrets:/key}"})],
+        # an ordinary error inside the sandbox; once caught outside, the
+        # sandbox no longer applies
+        spec = [{"op": "try", "do": [sandboxed({"$raise": "boom"})],
                  "except": [{"/caught": True}]},
                 {"/y": "${secrets:/key}"}]
         assert run(eng, spec) == {"caught": True, "y": "K"}
@@ -539,6 +541,34 @@ class TestHostPolicy:
                 "do": [sandboxed({"/n[]": "${&:/i}"})]}
         assert await eng.apply_async(spec, source={"items": [1, 2, 3]}, dest={},
                                      namespaces=SECRETS) == {"n": [1, 2, 3]}
+
+    @pytest.mark.parametrize("compiled", [False, True])
+    async def test_async_parallel_branch_leaving_sandbox_does_not_free_sibling(self, compiled):
+        import asyncio
+        from j_perm import AsyncActionHandler
+
+        class Sleep(AsyncActionHandler):
+            async def execute(self, step, ctx):
+                await asyncio.sleep(step["s"])
+                return ctx.dest
+
+        eng = EngineBuilder().add_op("sleep", Sleep()).build_async()
+        spec = {"op": "foreach", "in_value": [0, 1], "as": "i", "parallel": True, "do": [
+            {"$sandbox": {"read": {"deny": ["/secret"]}}, "do": [
+                {"op": "if", "cond": {"$eq": ["${&:/i}", 0]},
+                 "then": [{"op": "sleep", "s": 0.01}],
+                 "else": [{"op": "sleep", "s": 0.05}, {"/r[]": "${/secret}"}]}]}]}
+        run = eng.compile(spec).apply_async if compiled else (
+            lambda **kw: eng.apply_async(spec, **kw))
+        with pytest.raises(AccessDeniedError):
+            await run(source={"secret": "TOP"}, dest={})
+
+    async def test_async_parallel_branches_have_own_stacks(self):
+        from j_perm.core import branch_metadata
+        md = {"_lang_exec_stack": ["a"], "_function_call_stack": [], "_operation_count": [3]}
+        b = branch_metadata(md)
+        assert b["_lang_exec_stack"] == ["a"] and b["_lang_exec_stack"] is not md["_lang_exec_stack"]
+        assert b["_operation_count"] is md["_operation_count"]     # limits stay run-wide
 
     async def test_async_ref_default_does_not_hide_denial(self):
         with pytest.raises(AccessDeniedError):
@@ -639,3 +669,292 @@ def test_no_policy_no_cost(eng):
     ctx = ExecutionContext(source={}, dest={}, engine=eng)
     eng.guard(ctx, "anything", object())
     eng.guard_path(ctx, "read", None, "/")
+
+
+class TestAuditFixes:
+    """Bugs found while writing the 2.0 docs."""
+
+    def test_assert_to_path_goes_through_sandbox_and_namespaces(self):
+        eng = build_default_engine()
+        step = {"op": "assert", "value": 5, "equals": 6, "return": True}
+        with pytest.raises(AccessDeniedError):
+            eng.apply({"$sandbox": {"write": {"allow": ["/ok"]}},
+                       "do": [{**step, "to_path": "/secret"}]}, source={}, dest={})
+        with pytest.raises(NamespaceError, match="read-only"):
+            eng.apply([{**step, "to_path": "source:/x"}], source={}, dest={})
+
+    async def test_assert_to_path_async(self):
+        from j_perm import build_default_async_engine
+        eng = build_default_async_engine()
+        step = {"op": "assert", "value": 5, "equals": 6, "return": True, "to_path": "/secret"}
+        with pytest.raises(AccessDeniedError):
+            await eng.apply_async({"$sandbox": {"write": {"allow": ["/ok"]}}, "do": [step]},
+                                  source={}, dest={})
+
+    @pytest.mark.parametrize("spec", [
+        {"op": "exec", "actions": [{"op": "foreach", "in_value": [1, 2], "as": "n",
+                                    "do": [{"/o[]": "${&:/n}"}]}]},
+        "exec { foreach n in [1, 2] { /o[] = $(&:/n) } }",
+    ])
+    def test_exec_inline_actions_run_as_steps(self, spec):
+        assert build_default_engine().apply(spec, source={}, dest={}) == {"o": [1, 2]}
+
+    async def test_exec_inline_actions_async(self):
+        from j_perm import build_default_async_engine
+        spec = "exec { foreach n in [1, 2] { /o[] = $(&:/n) } }"
+        assert await build_default_async_engine().apply_async(spec, source={}, dest={}) == {"o": [1, 2]}
+
+    def test_set_create_false(self):
+        eng = build_default_engine()
+        step = {"op": "set", "path": "/a/b", "value": 1, "create": False}
+        with pytest.raises(PathNotFoundError, match="create: false"):
+            eng.apply([step], source={}, dest={})
+        assert eng.apply([step], source={}, dest={"a": {}}) == {"a": {"b": 1}}
+
+    @pytest.mark.parametrize("spec", ["del! /nope", "del! /a/b/c", "del! /l/5"])
+    def test_strict_delete_raises_path_not_found(self, spec):
+        with pytest.raises(PathNotFoundError):
+            build_default_engine().apply(spec, source={}, dest={"a": 1, "l": []})
+
+    def test_assert_d_checks_dest(self):
+        eng = build_default_engine()
+        assert eng.apply([{"/a": 1}, {"~assertD": "/a"}], source={}, dest={}) == {"a": 1}
+        with pytest.raises(AssertionError):
+            eng.apply([{"~assertD": {"/a": 2}}], source={"a": 2}, dest={"a": 1})
+
+    @pytest.mark.parametrize("spec, result", [
+        ({"$slice": [1, 2, 3]}, [1, 2, 3]),
+        ({"$str_join": ["a", "b"]}, "ab"),
+        ({"$sort": [2, 1]}, [1, 2]),
+        ({"$str_strip": " x "}, "x"),
+    ])
+    def test_bare_construct_arguments(self, spec, result):
+        assert build_default_engine().apply({"/r": spec}, source={}, dest={})["r"] == result
+
+    @pytest.mark.parametrize("spec", [{"$str_replace": "abc"}, {"$regex_match": "abc"},
+                                      {"$filter": 3.7}, {"$map": "x"}])
+    def test_wrong_argument_shape_is_a_clear_error(self, spec):
+        with pytest.raises(ValueError, match="takes an options dict"):
+            build_default_engine().apply({"/r": spec}, source={}, dest={})
+
+    def test_async_handler_on_sync_engine_is_a_clear_error(self):
+        from j_perm import AsyncActionHandler, OpMatcher
+
+        class Later(AsyncActionHandler):
+            async def execute(self, step, ctx):  # pragma: no cover - never awaited
+                return ctx.dest
+
+        eng = EngineBuilder().add_op("later", Later(), matcher=OpMatcher("later")).build()
+        with pytest.raises(TypeError, match=r"Later is async.*build_async"):
+            eng.apply([{"op": "later"}], source={}, dest={})
+        with pytest.raises(TypeError, match="build_async"):
+            eng.compile([{"op": "later"}]).apply(source={}, dest={})
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_exec_replacing_dest_needs_root_write(self, asynchronous):
+        from j_perm import build_default_async_engine
+        spec = [{"/keep": 1}, {"$sandbox": {"write": {"allow": ["/payload"]}},
+                               "do": [{"op": "exec", "actions": []}]}]
+        with pytest.raises(AccessDeniedError, match="dest:/"):
+            if asynchronous:
+                await build_default_async_engine().apply_async(spec, source={}, dest={})
+            else:
+                build_default_engine().apply(spec, source={}, dest={})
+
+    @pytest.mark.parametrize("spec", [[{"/a": []}, {"/a/500": 1}], [{"/a": [[]]}, {"/a/0/500/x": 1}]])
+    def test_list_padding_is_limited(self, spec):
+        from j_perm import Limits, LimitValueError
+        eng = EngineBuilder(limits=Limits(ops={'list_max_items': 100})).build()
+        with pytest.raises(LimitValueError, match="exceeds the limit of 100"):
+            eng.apply(spec, source={}, dest={})
+        assert eng.apply([{"/a": []}, {"/a/2": 1}], source={}, dest={}) == {"a": [None, None, 1]}
+
+
+class TestFailureHandlers:
+    """try / on_failure never swallow sandbox denials or limits; on_failure is
+    the function's own except block."""
+
+    DENY = {"read": {"deny": ["secrets:"]}}
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_on_failure_does_not_catch_denials(self, asynchronous):
+        spec = [{"$def": "key", "params": [], "body": [{"$return": "${secrets:/key}"}],
+                 "on_failure": [{"$return": "fallback"}]},
+                {"$sandbox": self.DENY, "do": [{"/k": {"$func": "key"}}]}]
+        with pytest.raises(AccessDeniedError):
+            await _run_any(spec, asynchronous, namespaces=SECRETS)
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_on_failure_does_not_catch_limits(self, asynchronous):
+        from j_perm import LimitRecursionError
+        spec = [{"$def": "loop", "params": [], "body": [{"$return": {"$func": "loop"}}],
+                 "on_failure": [{"$return": "caught"}]},
+                {"/r": {"$func": "loop"}}]
+        with pytest.raises(LimitRecursionError):
+            await _run_any(spec, asynchronous)
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_try_does_not_catch_denials(self, asynchronous):
+        spec = {"$sandbox": self.DENY, "do": [
+            {"op": "try", "do": [{"/k": "${secrets:/key}"}], "except": [{"/k": "caught"}]}]}
+        with pytest.raises(AccessDeniedError):
+            await _run_any(spec, asynchronous, namespaces=SECRETS)
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    @pytest.mark.parametrize("compiled", [False, True])
+    async def test_on_failure_is_the_functions_except(self, asynchronous, compiled):
+        spec = [{"$def": "f", "params": ["x"], "body": [{"$raise": "boom ${&:/x}"}],
+                 "on_failure": [{"$return": {"err": "${&:/_error_message}",
+                                             "type": "${&:/_error_type}", "x": "${&:/x}"}}]},
+                {"/keep": 1}, {"/r": {"$func": "f", "args": [7]}}]
+        out = await _run_any(spec, asynchronous, compiled=compiled)
+        assert out["keep"] == 1 and set(out) == {"keep", "r"}
+        assert out["r"] == {"err": "boom 7", "type": out["r"]["type"], "x": 7}
+
+    def test_invalid_context_is_reported_at_definition(self):
+        with pytest.raises(ValueError, match="Invalid context"):
+            build_default_engine().apply(
+                [{"$def": "f", "params": [], "context": "bogus", "body": [],
+                  "on_failure": [{"$return": 1}]}], source={}, dest={})
+
+
+async def _run_any(spec, asynchronous, *, compiled=False, **kw):
+    kw.setdefault("source", {"xs": [1, 2]})
+    eng = _async_engine() if asynchronous else _engine()
+    if compiled:
+        c = eng.compile(spec)
+        return await c.apply_async(dest={}, **kw) if asynchronous else \
+            c.apply(dest={}, **kw)
+    if asynchronous:
+        return await eng.apply_async(spec, dest={}, **kw)
+    return eng.apply(spec, dest={}, **kw)
+
+
+class TestCallAsStep:
+    """A function called as a step is a procedure call."""
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    @pytest.mark.parametrize("compiled", [False, True])
+    @pytest.mark.parametrize("src, expected", [
+        # the returned value is ignored, the document is kept
+        ("def five() { return 5 }\n/a = 1\nfive()", {"a": 1}),
+        # context copy (default): the function's writes are applied ...
+        ("def mark(v) { /m = $(&:/v) }\n/a = 1\nmark(2)", {"a": 1, "m": 2}),
+        # ... together with an early return
+        ("def mark() { /m = 1; return 9; /n = 2 }\nmark()", {"m": 1}),
+        # ... and transactionally: a failing call changes nothing
+        ('def bad() { /m = 1; raise "x" }\n/a = 1\ntry { bad() } except { /e = 1 }',
+         {"a": 1, "e": 1}),
+        # on_failure's frame is applied like the body's
+        ('def f() { raise "x" } on_failure { /handled = true }\nf()', {"handled": True}),
+        # context new: the caller's document is untouched
+        ("def f() context=new { /m = 1 }\n/a = 1\nf()", {"a": 1}),
+        # context shared: writes in place
+        ("def f() context=shared { /m = 1; return 3 }\n/a = 1\nf()", {"a": 1, "m": 1}),
+    ])
+    async def test_procedure_call(self, src, expected, asynchronous, compiled):
+        assert await _run_any(src, asynchronous, compiled=compiled) == expected
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_value_call_returns_the_value(self, asynchronous):
+        src = "def five() { return 5 }\n/a = five()"
+        assert await _run_any(src, asynchronous) == {"a": 5}
+
+
+class TestOpKeys:
+    @pytest.mark.parametrize("step, match", [
+        ({"op": "set", "path": "/a", "value": 1, "bogus": 2}, "set: unknown key 'bogus'"),
+        ({"op": "foreach", "in": "/x", "do": [], "as_": "i"}, "foreach: unknown key 'as_'"),
+        ({"$def": "f", "body": [], "param": ["x"]}, r"\$def: unknown key 'param'"),
+        ({"$sandbox": {}, "body": []}, r"\$sandbox: unknown key 'body'"),
+    ])
+    @pytest.mark.parametrize("compiled", [False, True])
+    def test_unknown_keys_are_rejected(self, step, match, compiled):
+        eng = build_default_engine()
+        with pytest.raises(ValueError, match=match):
+            if compiled:
+                eng.compile([step])
+            else:
+                eng.apply([step], source={"x": []}, dest={})
+
+    async def test_async_engine_checks_keys(self):
+        from j_perm import build_default_async_engine
+        with pytest.raises(ValueError, match="unknown key"):
+            await build_default_async_engine().apply_async(
+                [{"op": "delete", "path": "/a", "strict": True}], source={}, dest={})
+
+    def test_plugin_ops_are_not_checked_unless_they_declare_keys(self):
+        from j_perm import ActionHandler
+
+        class Echo(ActionHandler):
+            def execute(self, step, ctx):
+                return ctx.dest
+
+        eng = EngineBuilder().add_op("echo", Echo()).build()
+        assert eng.apply([{"op": "echo", "anything": 1}], source={}, dest={}) == {}
+
+
+class TestRollbackSnapshots:
+    """if / foreach / while undo their changes on an error — observable only
+    where the error is caught, so snapshots are taken only there."""
+
+    LOOPS = {
+        "foreach": {"op": "foreach", "in": "/xs", "as": "x",
+                    "do": [{"/out[]": "&:/x"}, {"$raise": "boom"}]},
+        "while": {"op": "while", "cond": {"$lt": [{"$ref": "@:/n"}, 3]},
+                  "do": [{"/n": {"$add": [{"$ref": "@:/n"}, 1]}}, {"$raise": "boom"}]},
+        "if": {"op": "if", "cond": True, "then": [{"/m": 1}, {"$raise": "boom"}]},
+    }
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    @pytest.mark.parametrize("compiled", [False, True])
+    @pytest.mark.parametrize("op", ["foreach", "while", "if"])
+    async def test_rolled_back_inside_try(self, op, compiled, asynchronous):
+        spec = [{"/n": 0},
+                {"op": "try", "do": [self.LOOPS[op]], "except": [{"/caught": True}]}]
+        out = await _run_any(spec, asynchronous, compiled=compiled)
+        assert out == {"n": 0, "caught": True}
+
+    @pytest.mark.parametrize("asynchronous", [False, True])
+    async def test_try_without_handlers_propagates(self, asynchronous):
+        spec = [{"op": "try", "do": [{"$raise": "boom"}]}]
+        with pytest.raises(Exception, match="boom"):
+            await _run_any(spec, asynchronous)
+
+    def test_no_snapshot_without_a_catcher(self, monkeypatch):
+        import copy as copy_mod
+        from j_perm.handlers import ops
+        calls = []
+        real = copy_mod.deepcopy
+        # count copies of whole documents (the appended values are ints)
+        monkeypatch.setattr(ops.copy, "deepcopy",
+                            lambda obj, *a: (isinstance(obj, dict) and calls.append(1))
+                            or real(obj, *a))
+        eng = _engine()
+        spec = {"op": "foreach", "in": "/xs", "as": "x",
+                "do": [{"op": "if", "cond": True, "then": [{"/out[]": "&:/x"}]}]}
+        def copies(n, wrap=False):
+            calls.clear()
+            eng.apply({"op": "try", "do": [spec], "except": []} if wrap else spec,
+                      source={"xs": list(range(n))}, dest={})
+            return len(calls)
+
+        # nothing observes a rollback: no per-iteration document copies
+        assert copies(5) == copies(50)
+        # inside try the snapshots are back: one per if
+        assert copies(50, wrap=True) - copies(5, wrap=True) >= 45
+
+    def test_contexts_driven_by_the_caller_keep_snapshots(self):
+        # without apply() the caller may look at the document after an error
+        eng = _engine()
+        ctx = eng.make_context(source={"xs": [1, 2]}, dest={})
+        with pytest.raises(Exception, match="boom"):
+            eng.apply_to_context([self.LOOPS["foreach"]], ctx)
+        assert ctx.dest == {}
+
+    async def test_parallel_foreach_error_leaves_dest_alone(self):
+        spec = [{"/keep": 1},
+                {"op": "try", "do": [{"op": "foreach", "in": "/xs", "as": "x", "parallel": True,
+                                      "do": [{"/out[]": "&:/x"}, {"$raise": "boom"}]}],
+                 "except": [{"/caught": True}]}]
+        assert await _run_any(spec, True) == {"keep": 1, "caught": True}

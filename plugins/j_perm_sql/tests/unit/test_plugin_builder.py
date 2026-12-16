@@ -50,8 +50,6 @@ async def test_async_executor_on_async_engine():
 def test_sandbox_io_group_and_read_rules():
     import pytest
     from j_perm.errors import AccessDeniedError
-    from j_perm_sql import install_sql
-
     ex, calls = _recorder([{"id": 1}])
     eng = EngineBuilder().use(SqlPlugin(ex)).use(SqlWritePlugin(ex)).build()
     assert eng.restrictions["ops"].groups["io"] == frozenset({"sql", "sql_write"})
@@ -66,14 +64,7 @@ def test_sandbox_io_group_and_read_rules():
     eng.apply('/rows = sql{ SELECT id FROM users }', source={}, dest={},
               policy={"constructs": {"allow": []}})
 
-
-    patched = install_sql(EngineBuilder().build(), ex, op="q")
-    assert "q" in patched.restrictions["ops"].groups["io"]
-
-
 def test_plugins_without_core_skip_the_group():
-    from j_perm_sql import install_sql
     ex, _ = _recorder([])
     eng = EngineBuilder(core=False).use(SqlPlugin(ex)).build()
     assert "ops" not in eng.restrictions
-    install_sql(eng, ex, op="q")  # no restrictions on the engine: nothing to extend

@@ -3,6 +3,7 @@ import re
 import pytest
 
 from j_perm import DeferredValue, EngineBuilder, Limits, build_default_engine
+from j_perm.errors import LimitRecursionError, LimitRuntimeError, LimitTimeoutError, LimitValueError  # noqa: F401
 
 SRC = {
     "name": "${/secret}",
@@ -61,9 +62,9 @@ class TestExpand:
         assert eng.apply("/g = expand($(/tmpl))", source=SRC, dest={}) == {"g": "Hello Ann"}
 
     def test_expand_is_bounded(self):
-        eng = EngineBuilder(limits=Limits(value_max_depth=5), data="literal").build()
+        eng = EngineBuilder(limits=Limits(run={'value_max_depth': 5}), data="literal").build()
         src = {"a": {"$ref": "/b"}, "b": {"$ref": "/a"}}
-        with pytest.raises(RecursionError, match=r"\$expand"):
+        with pytest.raises(LimitRecursionError, match=r"\$expand"):
             eng.apply({"/x": {"$expand": {"$ref": "/a"}}}, source=src, dest={})
 
     async def test_expand_async(self):
@@ -72,23 +73,23 @@ class TestExpand:
         assert res == {"g": "Hello Ann"}
 
     async def test_expand_async_is_bounded(self):
-        eng = EngineBuilder(limits=Limits(value_max_depth=5), data="literal").build_async()
+        eng = EngineBuilder(limits=Limits(run={'value_max_depth': 5}), data="literal").build_async()
         src = {"a": {"$ref": "/b"}, "b": {"$ref": "/a"}}
-        with pytest.raises(RecursionError):
+        with pytest.raises(LimitRecursionError):
             await eng.apply_async({"/x": {"$expand": {"$ref": "/a"}}}, source=src, dest={})
 
 
 def test_template_length_limit():
-    eng = EngineBuilder(limits=Limits(template_max_result=10)).build()
-    with pytest.raises(ValueError, match="exceeds limit"):
+    eng = EngineBuilder(limits=Limits(ops={'template_max_result': 10})).build()
+    with pytest.raises(LimitValueError, match="exceeds limit"):
         eng.apply({"/s": "${/a}${/a}"}, source={"a": "x" * 6}, dest={})
-    with pytest.raises(ValueError, match="exceeds limit"):
+    with pytest.raises(LimitValueError, match="exceeds limit"):
         eng.apply({"/s": "${= $(/a)}${= $(/a)}"}, source={"a": "x" * 6}, dest={})
 
 
 def test_doubling_attack_is_capped():
-    eng = EngineBuilder(limits=Limits(template_max_result=1000)).build()
-    with pytest.raises(ValueError, match="exceeds limit"):
+    eng = EngineBuilder(limits=Limits(ops={'template_max_result': 1000})).build()
+    with pytest.raises(LimitValueError, match="exceeds limit"):
         eng.apply([{"/s": "ab"}] + [{"/s": "${@:/s}${@:/s}"}] * 20, source={}, dest={})
 
 
@@ -310,12 +311,12 @@ def _deferring_engine(is_async):
 def test_endless_deferral_is_bounded():
     from j_perm import ExecutionContext
     e = _deferring_engine(False)
-    with pytest.raises(RecursionError, match="value_max_depth"):
+    with pytest.raises(LimitRecursionError, match="value_max_depth"):
         e.process_value(0, ExecutionContext(source={}, dest={}, engine=e))
 
 
 async def test_endless_deferral_is_bounded_async():
     from j_perm import ExecutionContext
     e = _deferring_engine(True)
-    with pytest.raises(RecursionError, match="value_max_depth"):
+    with pytest.raises(LimitRecursionError, match="value_max_depth"):
         await e.process_value_async(0, ExecutionContext(source={}, dest={}, engine=e))

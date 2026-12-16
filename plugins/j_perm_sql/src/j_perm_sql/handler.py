@@ -16,7 +16,7 @@ shared :class:`SqlRenderer`.
 """
 from __future__ import annotations
 
-from j_perm import ActionHandler, AsyncActionHandler
+from j_perm import ActionHandler, AsyncActionHandler, SetHandler
 from j_perm.core import Compound
 
 from .dialect import RenderOptions
@@ -141,17 +141,20 @@ class _SqlCompound(Compound):
         return self._renderer.pipeline_name
 
 
+_SET = SetHandler()   # writes like op: set (namespaces, sandbox, "/-" append)
+
+
 def _write_result(step, ctx, result):
     if "to" in step:
         path = ctx.engine.process_value(step["to"], ctx)
-        ctx.engine.processor.set(path, ctx, result)
+        _SET.write(ctx, path, result, extend=False)
     return ctx.dest
 
 
 async def _write_result_async(step, ctx, result):
     if "to" in step:
         path = await ctx.engine.process_value_async(step["to"], ctx)
-        ctx.engine.processor.set(path, ctx, result)
+        _SET.write(ctx, path, result, extend=False)
     return ctx.dest
 
 

@@ -81,9 +81,10 @@ def test_resolver_cache_is_bounded():
         assert resolve(f"source.a || `{i}`", ctx) == 1
 
 
-def test_without_plugin_prefix_is_a_pointer():
+def test_without_plugin_the_prefix_is_an_error():
     eng = EngineBuilder().build()
-    assert eng.apply({"/r": "${?source.a}"}, source={"a": 1}, dest={}) == {"r": None}
+    with pytest.raises(ValueError, match="pip install j-perm-jmespath"):
+        eng.apply({"/r": "${?source.a}"}, source={"a": 1}, dest={})
 
 
 # ---- namespaces & sandboxes --------------------------------------------------
@@ -139,3 +140,31 @@ def test_template_prefix_restriction():
     with pytest.raises(AccessDeniedError, match="templates"):
         _ns_engine().apply({"/x": "${?source}"}, source={}, dest={},
                            policy={"templates": {"deny": ["?"]}})
+
+
+@pytest.mark.parametrize("tmpl, expected", [
+    ("${? {n: source.users[0].name, a: source.users[0].age}}", {"n": "Ann", "a": 31}),
+    ("${? source.users[].{name: name, adult: age >= `18`}}",
+     [{"name": "Ann", "adult": True}, {"name": "Bob", "adult": False}]),
+    ("age=${? source.users[?name == 'Ann'] | [0].age}", "age=31"),
+    ("${? source.users[?name == '}'] }", []),
+    ("${? {k: `{\"lit\": 1}`}}", {"k": {"lit": 1}}),
+])
+def test_multiselect_hashes_and_braces_in_literals(tmpl, expected):
+    eng = EngineBuilder().use(JmesPathPlugin()).build()
+    src = {"users": [{"name": "Ann", "age": 31}, {"name": "Bob", "age": 17}]}
+    assert eng.apply({"/r": tmpl}, source=src, dest={}) == {"r": expected}
+
+
+def test_root_in_a_result_is_plain_data():
+    import copy
+
+    from j_perm import EngineBuilder
+    from j_perm_jmespath import JmesPathPlugin, _Roots
+
+    engine = EngineBuilder().use(JmesPathPlugin()).build()
+    out = engine.apply({"/r": "${?@}", "/l": "${?[@]}"}, source={"a": 1}, dest={})
+    assert type(out["r"]) is dict and type(out["l"][0]) is dict
+    assert out["r"] == {"source": {"a": 1}, "dest": {}, "args": {}, "temp": {}}
+    roots = _Roots(engine.make_context(source={"a": 1}, dest={}))
+    assert type(copy.copy(roots)) is dict and type(copy.deepcopy(roots)) is dict

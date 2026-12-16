@@ -1,0 +1,13 @@
+# Comparison libraries, pinned to the versions the published results used.
+# j-perm itself is NOT installed: the scripts import it from ../src (and the
+# JMESPath plugin from ../plugins/j_perm_jmespath/src).
+jmespath==1.1.0
+glom==25.12.0
+jq==1.13.0
+jsonata-python==0.7.2
+json-logic-qubit==0.9.1
+# j-perm runtime dependencies
+regex==2026.12.10
+PyYAML==6.0.5
+# charts
+matplotlib==3.11.2

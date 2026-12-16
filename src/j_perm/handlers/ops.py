@@ -17,17 +17,18 @@ Exports all 17 operation handlers:
 
 from __future__ import annotations
 
-from ..errors import FATAL_ERRORS, LimitExceededError, LimitValueError, LimitRuntimeError
+from ..errors import FATAL_ERRORS, LimitExceededError, LimitValueError, LimitRuntimeError, PathNotFoundError
 
 import base64 as _base64
 import binascii as _binascii
 import copy
 import hashlib as _hashlib
 import json as _json
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 from urllib.parse import quote as _url_quote, unquote as _url_unquote
 
-from ..core import ActionHandler, Compound, CompiledSpec, ExecutionContext
+from ..core import catching, needs_rollback, ActionHandler, Compound, CompiledSpec, ExecutionContext
 from .constructs import dedupe_marker
 from .merge import deep_update
 from .signals import BreakSignal, ContinueSignal, ReturnSignal, ExitSignal
@@ -116,7 +117,10 @@ class SetHandler(ActionHandler):
             else:
                 parent.append(value)
         else:
-            # Normal set (set always writes to dest)
+            if not create:
+                parent_path = path.rsplit("/", 1)[0] or "/"
+                if not ctx.engine.processor.exists(ctx.engine.processor.read_pointer(parent_path, ctx), ctx):
+                    raise PathNotFoundError(path, parent_path, "parent does not exist (create: false)")
             ctx.engine.processor.set(path, ctx, value)
 
         return ctx.dest
@@ -293,7 +297,7 @@ class ForeachHandler(ActionHandler, Compound):
 
         var = ctx.engine.process_value(step.get("as", "item"), ctx)
         body = step["do"]
-        snapshot = copy.deepcopy(ctx.dest)
+        snapshot = copy.deepcopy(ctx.dest) if needs_rollback(ctx) else None
 
         try:
             for elem in arr:
@@ -321,7 +325,8 @@ class ForeachHandler(ActionHandler, Compound):
             raise  # Propagate without rollback
         except Exception:
             # Rollback on error
-            ctx.dest = snapshot
+            if snapshot is not None:
+                ctx.dest = snapshot
             raise
 
         return ctx.dest
@@ -390,7 +395,7 @@ class WhileHandler(ActionHandler, Compound):
     def _run(self, step: Any, ctx: ExecutionContext, compiled_body: Any) -> Any:
         do_while = bool(ctx.engine.process_value(step.get("do_while", False), ctx))
         body = step["do"]
-        snapshot = copy.deepcopy(ctx.dest)
+        snapshot = copy.deepcopy(ctx.dest) if needs_rollback(ctx) else None
 
         try:
             iteration = 0
@@ -417,7 +422,8 @@ class WhileHandler(ActionHandler, Compound):
         except (ReturnSignal, ExitSignal):
             raise  # Propagate without rollback ($return / $exit)
         except Exception:
-            ctx.dest = snapshot
+            if snapshot is not None:
+                ctx.dest = snapshot
             raise
 
         return ctx.dest
@@ -493,7 +499,7 @@ class IfHandler(ActionHandler, Compound):
             return ctx.dest
 
         compiled_branch = nested.get(branch_key) if (nested and branch_key) else None
-        snapshot = copy.deepcopy(ctx.dest)
+        snapshot = copy.deepcopy(ctx.dest) if needs_rollback(ctx) else None
         try:
             if compiled_branch is not None:
                 return compiled_branch.run_body(ctx)
@@ -501,7 +507,8 @@ class IfHandler(ActionHandler, Compound):
         except (BreakSignal, ContinueSignal, ReturnSignal, ExitSignal):
             raise  # Don't rollback — propagate control flow signals as-is
         except Exception:
-            ctx.dest = snapshot
+            if snapshot is not None:
+                ctx.dest = snapshot
             raise
 
 
@@ -550,13 +557,15 @@ class ExecHandler(ActionHandler):
                 else:
                     raise ValueError(f"Cannot find actions at {actions_ptr}")
         else:
-            actions = ctx.engine.process_value(step["actions"], ctx)
+            actions = step["actions"]   # a spec: its steps run (and evaluate) one by one
 
         merge = bool(ctx.engine.process_value(step.get("merge", False), ctx))
 
         if merge:
             return ctx.engine.run_body(actions, ctx)
         else:
+            # the result replaces the whole document: a write at its root
+            ctx.engine.processor.check_write("/", ctx)
             exec_ctx = ctx.copy(new_dest={}, deepcopy_dest=False)
             result = ctx.engine.run_body(actions, exec_ctx)
             return result
@@ -721,7 +730,9 @@ class AssertHandler(ActionHandler):
     def _return_value(self, step: Any, ctx: ExecutionContext, value: Any) -> Any:
         """Return value directly or set it at destination path."""
         if "to_path" in step:
-            return ctx.engine.resolver.set(ctx.engine.process_value(step["to_path"], ctx), ctx.dest, value)
+            # through the processor: namespaces, read-only checks and sandbox rules apply
+            ctx.engine.processor.set(ctx.engine.process_value(step["to_path"], ctx), ctx, value)
+            return ctx.dest
         return value
 
     def execute(self, step: Any, ctx: ExecutionContext) -> Any:
@@ -748,7 +759,7 @@ class AssertHandler(ActionHandler):
                 # Handle missing value
                 if should_return:
                     return self._return_value(step, ctx, False)
-                raise AssertionError(f"'{path}' does not exist in source")
+                raise AssertionError(f"'{path}' does not exist")
 
         # Check equality if specified
         if "equals" in step:
@@ -815,7 +826,7 @@ class TryHandler(ActionHandler, Compound):
             ],
             "except": [
                 {"/status": "error"},
-                {"/error_msg": "${_:/_error_message}"}
+                {"/error_msg": "${&:/_error_message}"}   # also &:/_error_type
             ],
             "finally": [
                 {"/processed_at": "${now}"}
@@ -863,8 +874,13 @@ class TryHandler(ActionHandler, Compound):
         compiled_finally = nested.get("finally")
 
         try:
-            self._run_body(do_actions, compiled_do, ctx)
-        except (BreakSignal, ContinueSignal, ReturnSignal, ExitSignal):
+            if except_actions is not None or finally_actions is not None:
+                with catching(ctx):   # steps inside keep their rollback snapshots
+                    self._run_body(do_actions, compiled_do, ctx)
+            else:
+                self._run_body(do_actions, compiled_do, ctx)
+        except (BreakSignal, ContinueSignal, ReturnSignal, ExitSignal, *FATAL_ERRORS):
+            # control flow, sandbox denials and limits pass through (finally still runs)
             if finally_actions is not None:
                 try:
                     self._run_body(finally_actions, compiled_finally, ctx)
@@ -928,7 +944,7 @@ class DeserializeHandler(ActionHandler):
     * ``yaml`` — YAML document parsed with ``yaml.safe_load``
 
     The parsed document may hold at most *max_nodes* values once YAML aliases
-    are expanded (``Limits.deserialize_max_nodes``); this stops "billion laughs"
+    are expanded (``Limits(ops={'deserialize_max_nodes': ...})``); this stops "billion laughs"
     documents.  Hitting the limit raises :class:`LimitValueError` even when a
     ``default`` is given.
     """

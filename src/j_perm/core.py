@@ -31,7 +31,8 @@ import inspect
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Callable, List, Mapping, Optional, Tuple, Union
+from collections.abc import Mapping
+from typing import Any, Callable, List, Optional, Tuple, Union
 
 _log = logging.getLogger("j_perm")
 _log_values = logging.getLogger("j_perm.values")
@@ -399,12 +400,14 @@ class StageRegistry:
 
     def __init__(self) -> None:
         self._nodes: List[StageNode] = []
+        self._ordered: List[StageNode] = []   # by priority, kept on register
 
     # -- registration ------------------------------------------------------
 
     def register(self, node: StageNode) -> None:
         """Add a node to this registry level."""
         self._nodes.append(node)
+        self._ordered = sorted(self._nodes, key=lambda n: n.priority, reverse=True)
 
     def register_group(
             self,
@@ -432,7 +435,7 @@ class StageRegistry:
 
         Returns the fully transformed step list.
         """
-        for node in sorted(self._nodes, key=lambda n: n.priority, reverse=True):
+        for node in self._ordered:
             if node.matcher is None or node.matcher.matches(steps, ctx):
                 if node.children is not None:
                     steps = node.children.run_all(steps, ctx)
@@ -444,7 +447,7 @@ class StageRegistry:
 
     def nodes(self) -> List[StageNode]:
         """Return nodes sorted by descending priority."""
-        return sorted(self._nodes, key=lambda n: n.priority, reverse=True)
+        return list(self._ordered)
 
     # -- async execution ----------------------------------------------------
 
@@ -454,7 +457,7 @@ class StageRegistry:
         For AsyncStageProcessor instances, awaits them. For sync processors,
         calls them directly. Returns the fully transformed step list.
         """
-        for node in sorted(self._nodes, key=lambda n: n.priority, reverse=True):
+        for node in self._ordered:
             if node.matcher is None or node.matcher.matches(steps, ctx):
                 if node.children is not None:
                     steps = await node.children.run_all_async(steps, ctx)
@@ -467,8 +470,6 @@ class StageRegistry:
         return steps
 
 
-# Backward-compat alias: ``Stage`` was the original name for ``StageProcessor``.
-Stage = StageProcessor
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -741,12 +742,14 @@ class ActionTypeRegistry:
 
     def __init__(self) -> None:
         self._nodes: List[ActionNode] = []
+        self._ordered: List[ActionNode] = []   # by priority, kept on register
 
     # -- registration -------------------------------------------------------
 
     def register(self, node: ActionNode) -> None:
         """Add a node to this registry level."""
         self._nodes.append(node)
+        self._ordered = sorted(self._nodes, key=lambda n: n.priority, reverse=True)
 
     def register_group(
             self,
@@ -793,7 +796,7 @@ class ActionTypeRegistry:
     def resolve_nodes(self, step: Any) -> List['ActionNode']:
         """Like :meth:`resolve`, but returns the selected nodes (with names)."""
         handlers: List[ActionNode] = []
-        for node in sorted(self._nodes, key=lambda n: n.priority, reverse=True):
+        for node in self._ordered:
             if node.matcher.matches(step):
                 node_resolved = False
                 if node.children is not None:
@@ -818,7 +821,7 @@ class ActionTypeRegistry:
 
         Returns the final ``ctx.dest``.
         """
-        for node in sorted(self._nodes, key=lambda n: n.priority, reverse=True):
+        for node in self._ordered:
             if node.matcher.matches(step):
                 if node.children is not None:
                     ctx.dest = node.children.run_all(step, ctx)
@@ -830,7 +833,7 @@ class ActionTypeRegistry:
 
     def nodes(self) -> List[ActionNode]:
         """Return nodes sorted by descending priority."""
-        return sorted(self._nodes, key=lambda n: n.priority, reverse=True)
+        return list(self._ordered)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1012,6 +1015,101 @@ class CompiledSpec:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+#: per-branch stacks kept in metadata (lists mutated in place by push/pop)
+_BRANCH_STACK_KEYS = (_LANG_EXEC_STACK_KEY, "_function_call_stack", "_function_callers")
+
+
+_SCALARS = (int, float, bool, type(None))
+
+
+def _inert(value: Any) -> bool:
+    """A scalar the value pipeline returns unchanged: a number, bool, None, or
+    a string without ``$`` (no template, no escape)."""
+    return type(value) in _SCALARS or (type(value) is str and "$" not in value)
+
+
+def _deep_inert(value: Any) -> bool:
+    """Plain JSON data without a single ``$`` in any string or key: evaluating
+    it again would give an equal value (no template, construct or escape)."""
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        t = type(v)
+        if t is dict:
+            for k, item in v.items():
+                if type(k) is not str or "$" in k:
+                    return False
+                stack.append(item)
+        elif t is list:
+            stack.extend(v)
+        elif not (t in _SCALARS or (t is str and "$" not in v)):
+            return False
+    return True
+
+
+#: metadata key — how many enclosing ``try`` / ``on_failure`` regions could
+#: observe the document after an error.  Absent means "unknown" (a context the
+#: caller drives itself), which counts as observable.
+CATCHERS_KEY = "_catchers"
+
+
+def needs_rollback(ctx: "ExecutionContext") -> bool:
+    """Whether a step must snapshot ``dest`` to undo its changes on an error.
+
+    Without an enclosing ``try`` / ``on_failure`` an error ends the run and
+    ``apply`` discards the document, so the (whole-document) snapshot would
+    be pure cost — and inside a loop that appends to ``dest`` it makes the
+    loop quadratic."""
+    return ctx.metadata.get(CATCHERS_KEY, 1) > 0
+
+
+class catching:
+    """Context manager: mark a region whose errors are caught (``try``,
+    ``on_failure``), so steps inside it keep their rollback snapshots."""
+
+    __slots__ = ("metadata",)
+
+    def __init__(self, ctx: "ExecutionContext") -> None:
+        self.metadata = ctx.metadata
+
+    def __enter__(self) -> None:
+        self.metadata[CATCHERS_KEY] = self.metadata.get(CATCHERS_KEY, 1) + 1
+
+    def __exit__(self, *exc: Any) -> None:
+        self.metadata[CATCHERS_KEY] -= 1
+
+
+def branch_metadata(metadata: dict) -> dict:
+    """Metadata for a concurrently running branch (parallel ``foreach``).
+
+    The branch gets its own dict — so a sandbox it opens or leaves never
+    affects a sibling — and its own copies of the in-place stacks (language
+    call stack, function call stacks).  Run-wide counters (operations) stay
+    shared, so limits still apply to the run as a whole.
+    """
+    md = dict(metadata)
+    for key in _BRANCH_STACK_KEYS:
+        if key in md:
+            md[key] = list(md[key])
+    return md
+
+
+def check_step_keys(step: Any, allowed: Any) -> None:
+    """Reject keys an operation does not know (``handler.step_keys``)."""
+    if isinstance(step, Mapping):
+        unknown = [k for k in step if k not in allowed and k != "op"]
+        if unknown:
+            name = step.get("op") or next((k for k in step if k in allowed), "step")
+            raise ValueError(f"{name}: unknown key {unknown[0]!r} "
+                             f"(allowed: {', '.join(sorted(k for k in allowed if k != 'op'))})")
+
+
+def _async_in_sync(handler: Any) -> TypeError:
+    return TypeError(
+        f"{type(handler).__name__} is async (e.g. a plugin built with an async "
+        f"executor): build the engine with .build_async() and call apply_async()")
+
+
 def _count_operation(ctx: ExecutionContext) -> None:
     """Count one executed operation against ``engine.max_operations``.
 
@@ -1103,7 +1201,8 @@ class Pipeline:
         value_pipeline the Engine wraps the value in ``[value]`` so that a
         list-typed value is not mistakenly unpacked into multiple steps.
 
-        After ``run`` returns, the result lives in ``ctx.dest``.
+        After ``run`` returns, the result lives in ``ctx.dest`` (``ctx.value``
+        for a pipeline built with ``builds="value"``).
         """
         steps: List[Any] = spec if isinstance(spec, list) else [spec]
         steps = self.stages.run_all(steps, ctx)
@@ -1129,6 +1228,10 @@ class Pipeline:
 
                 try:
                     self._before(step, ctx)
+                    if getattr(handler, 'step_keys', None) is not None:
+                        check_step_keys(step, handler.step_keys)
+                    if isinstance(handler, AsyncActionHandler):
+                        raise _async_in_sync(handler)
                     setattr(ctx, self.builds, handler.execute(step, ctx))
                 except PipelineSignal as sig:
                     sig.handle(ctx)
@@ -1151,7 +1254,8 @@ class Pipeline:
         are called directly, async components are awaited.
 
         *spec* is either a single step or a list of steps.
-        After ``run_async`` returns, the result lives in ``ctx.dest``.
+        After ``run_async`` returns, the result lives in ``ctx.dest`` (``ctx.value``
+        for a pipeline built with ``builds="value"``).
         """
         steps: List[Any] = spec if isinstance(spec, list) else [spec]
         # Use async version of stages if any are async
@@ -1182,6 +1286,8 @@ class Pipeline:
 
                 try:
                     self._before(step, ctx)
+                    if getattr(handler, 'step_keys', None) is not None:
+                        check_step_keys(step, handler.step_keys)
                     # Check if handler is async
                     if isinstance(handler, AsyncActionHandler):
                         setattr(ctx, self.builds, await handler.execute(step, ctx))
@@ -1230,6 +1336,8 @@ class Pipeline:
 
             nested: dict[str, CompiledSpec] = {}
             for handler in handlers:
+                if getattr(handler, 'step_keys', None) is not None:
+                    check_step_keys(step, handler.step_keys)   # once, at compile time
                 if isinstance(handler, Compound):
                     for key in handler.nested_spec_keys(step):
                         if isinstance(step, dict) and key in step and step[key] is not None:
@@ -1272,6 +1380,8 @@ class Pipeline:
 
                 try:
                     self._before(step, ctx)
+                    if isinstance(handler, AsyncActionHandler):
+                        raise _async_in_sync(handler)
                     if isinstance(handler, Compound) and compiled_step.nested:
                         setattr(ctx, self.builds, handler.execute_compiled(step, ctx, compiled_step.nested))
                     else:
@@ -1400,8 +1510,9 @@ def _annotate_failure(e: BaseException) -> None:
         e.j_perm_stack = list(stack)  # type: ignore[attr-defined]
     except AttributeError:  # pragma: no cover - exceptions with __slots__
         return
-    if hasattr(e, "add_note"):
-        e.add_note("j-perm language call stack (innermost last):\n" + text)
+    # BaseException.add_note exists on Python 3.11+; a no-op on 3.10
+    getattr(e, "add_note", lambda _note: None)(
+        "j-perm language call stack (innermost last):\n" + text)
     _log.debug("j-perm execution failed: %s: %s\nLanguage call stack (innermost last):\n%s",
                type(e).__name__, e, text)
 
@@ -1520,6 +1631,7 @@ class Engine:
         self.max_function_recursion_depth = max_function_recursion_depth
         self._pipelines = dict(pipelines) if pipelines else {}
         self._unescape_rules = sorted(unescape_rules or [], key=lambda r: r.priority, reverse=True)
+        self._fast_signature: Any = None
         self.trace_logging = trace_logging
         """If ``True``, emit a ``DEBUG`` log line for every main-pipeline step as it executes."""
         self.trace_repr_max = trace_repr_max
@@ -1603,6 +1715,7 @@ class Engine:
         from .handlers.signals import ExitSignal
 
         ctx = self.make_context(source=source, dest=dest, namespaces=namespaces, policy=policy)
+        ctx.metadata[CATCHERS_KEY] = 0   # a failed run discards its document
         try:
             self.main_pipeline.run_compiled(compiled, ctx)
         except ExitSignal:
@@ -1620,6 +1733,7 @@ class Engine:
         from .handlers.signals import ExitSignal
 
         ctx = self.make_context(source=source, dest=dest, namespaces=namespaces, policy=policy)
+        ctx.metadata[CATCHERS_KEY] = 0   # a failed run discards its document
         try:
             await self.main_pipeline.run_compiled_async(compiled, ctx)
         except ExitSignal:
@@ -1727,12 +1841,14 @@ class Engine:
         *dest* is deep-copied before processing; the return value is another
         deep copy so the caller's original is never touched.
 
-        On unhandled error, logs the language-level call stack at ``ERROR``
-        level via the ``j_perm`` logger before re-raising.
+        On an unhandled error the language-level call stack is attached to
+        the exception (``exc.j_perm_stack`` and a traceback note) and logged
+        at ``DEBUG``; the error is re-raised for the caller to handle.
         """
         from .handlers.signals import ExitSignal
 
         ctx = self.make_context(source=source, dest=dest, namespaces=namespaces, policy=policy)
+        ctx.metadata[CATCHERS_KEY] = 0   # a failed run discards its document
         try:
             self.main_pipeline.run(spec, ctx)
         except ExitSignal:
@@ -1751,12 +1867,14 @@ class Engine:
         Execute a DSL script through *main_pipeline* asynchronously.
         Supports async handlers, stages, and middlewares.
 
-        On unhandled error, logs the language-level call stack at ``ERROR``
-        level via the ``j_perm`` logger before re-raising.
+        On an unhandled error the language-level call stack is attached to
+        the exception (``exc.j_perm_stack`` and a traceback note) and logged
+        at ``DEBUG``; the error is re-raised for the caller to handle.
         """
         from .handlers.signals import ExitSignal
 
         ctx = self.make_context(source=source, dest=dest, namespaces=namespaces, policy=policy)
+        ctx.metadata[CATCHERS_KEY] = 0   # a failed run discards its document
         try:
             await self.main_pipeline.run_async(spec, ctx)
         except ExitSignal:
@@ -1873,7 +1991,7 @@ class Engine:
             if not isinstance(e, (PipelineSignal, ControlFlowSignal)):
                 lang_stack = getattr(e, '_j_perm_lang_stack', None)
                 if lang_stack:
-                    log_pl.error(
+                    log_pl.debug(
                         "pipeline %r failed: %s: %s\n"
                         "Language call stack (innermost last):\n%s",
                         name, type(e).__name__, e,
@@ -1907,7 +2025,7 @@ class Engine:
             if not isinstance(e, (PipelineSignal, ControlFlowSignal)):
                 lang_stack = getattr(e, '_j_perm_lang_stack', None)
                 if lang_stack:
-                    log_pl.error(
+                    log_pl.debug(
                         "pipeline %r failed: %s: %s\n"
                         "Language call stack (innermost last):\n%s",
                         name, type(e).__name__, e,
@@ -2019,6 +2137,29 @@ class Engine:
                 current = _unfreeze(current)
         return current
 
+    def enable_value_fast_path(self) -> None:
+        """Declare that the value pipeline is the standard one (constructs,
+        templates, containers, identity; the core unescape rule).  Inert values
+        — numbers, strings without ``$``, plain data — then skip the pipeline.
+
+        Called by :class:`~j_perm.builder.EngineBuilder`.  Any later change to
+        the value pipeline (a node, stage or middleware) or to the unescape
+        rules switches the fast path off by itself."""
+        self._fast_signature = self._value_signature()
+
+    def _value_signature(self) -> Any:
+        vp = self.value_pipeline
+        return (vp.registry._ordered, vp.stages._ordered, len(vp._middlewares),
+                tuple(self._unescape_rules))
+
+    def _fast_values(self) -> bool:
+        sig = self._fast_signature
+        if sig is None:
+            return False
+        now = self._value_signature()
+        return (now[0] is sig[0] and now[1] is sig[1] and now[2] == sig[2]
+                and now[3] == sig[3])
+
     def process_value(self, value: Any, ctx: ExecutionContext, *, _unescape: bool = True) -> Any:
         """Evaluate *value* (a piece of spec) with the value pipeline.
 
@@ -2043,32 +2184,46 @@ class Engine:
         """
         if self.value_pipeline is None:
             return value
+        fast = self._fast_values()
+        if fast and _inert(value):
+            return value
         self._prepare_value_ctx(ctx)
         literal = self.is_literal(ctx)
         current = value
+        inert = False
         for _ in range(self.value_max_depth):
             result, final = self._value_pass(current, ctx)
-            if literal or final or result == current:
+            inert = fast and _deep_inert(result)
+            if literal or final or inert or result == current:
                 current = result
                 break
             current = result
         else:
             raise LimitRecursionError("value_max_depth exceeded")
+        if inert and not ctx.metadata[_FROZEN_KEY][0]:
+            return current          # no "$" anywhere: nothing to unescape
         return self._finish_value(current, ctx, literal, _unescape)
 
     async def process_value_async(self, value: Any, ctx: ExecutionContext, *, _unescape: bool = True) -> Any:
         """Async version of :meth:`process_value`."""
         if self.value_pipeline is None:
             return value
+        fast = self._fast_values()
+        if fast and _inert(value):
+            return value
         self._prepare_value_ctx(ctx)
         literal = self.is_literal(ctx)
         current = value
+        inert = False
         for _ in range(self.value_max_depth):
             result, final = await self._value_pass_async(current, ctx)
-            if literal or final or result == current:
+            inert = fast and _deep_inert(result)
+            if literal or final or inert or result == current:
                 current = result
                 break
             current = result
         else:
             raise LimitRecursionError("value_max_depth exceeded")
+        if inert and not ctx.metadata[_FROZEN_KEY][0]:
+            return current          # no "$" anywhere: nothing to unescape
         return self._finish_value(current, ctx, literal, _unescape)

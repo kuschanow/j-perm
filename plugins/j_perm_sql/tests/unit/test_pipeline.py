@@ -1,8 +1,8 @@
 """Tests for SQL pipeline assembly and isolation."""
 import pytest
-from j_perm import ExecutionContext, build_default_engine
+from j_perm import EngineBuilder, ExecutionContext, build_default_engine
 
-from j_perm_sql import RenderOptions, install_sql, install_sql_write
+from j_perm_sql import RenderOptions, SqlPlugin, SqlWritePlugin
 from j_perm_sql.pipeline import (
     SQL_PIPELINE_NAME,
     SQL_WRITE_PIPELINE_NAME,
@@ -60,24 +60,20 @@ class TestBuildWritePipeline:
 class TestIsolation:
     def test_sql_keys_inert_in_value_pipeline(self):
         """$select outside op:sql is just a plain dict (no SQL meaning)."""
-        engine = build_default_engine()
-        install_sql(engine, lambda sql, params: None)
+        engine = EngineBuilder().use(SqlPlugin(lambda sql, params: None)).build()
         result = engine.apply({"/x": {"$select": {"columns": ["id"]}}}, source={}, dest={})
         assert result == {"x": {"$select": {"columns": ["id"]}}}
 
     def test_dml_keys_inert_in_value_pipeline(self):
         """$insert outside a write op is just a plain dict (no SQL meaning)."""
-        engine = build_default_engine()
-        install_sql_write(engine, lambda sql, params: None)
+        engine = EngineBuilder().use(SqlWritePlugin(lambda sql, params: None)).build()
         node = {"$insert": {"into": "t", "values": [[1]]}}
         result = engine.apply({"/x": node}, source={}, dest={})
         assert result == {"x": node}
 
     def test_read_op_rejects_dml(self):
         """op: sql stays read-only — a DML tree is not a SQL construct there."""
-        engine = build_default_engine()
-        install_sql(engine, lambda sql, params: None)
-        install_sql_write(engine, lambda sql, params: None)
+        engine = EngineBuilder().use(SqlPlugin(lambda sql, params: None)).use(SqlWritePlugin(lambda sql, params: None)).build()
         with pytest.raises(ValueError, match="must be a SQL construct"):
             engine.apply(
                 {"op": "sql", "query": {"$insert": {"into": "t", "values": [[{"$val": 1}]]}}},

@@ -619,13 +619,13 @@ class TestErrorPropagation:
             compiled.apply(source={}, dest={})
 
     def test_operation_limit_in_compiled(self):
-        engine = build_default_engine(limits=Limits(max_operations=1))
+        engine = build_default_engine(limits=Limits(run={'max_operations': 1}))
         spec = [
             {"op": "set", "path": "/a", "value": 1},
             {"op": "set", "path": "/b", "value": 2},
         ]
         compiled = engine.compile(spec)
-        with pytest.raises(RuntimeError, match="Operation limit exceeded"):
+        with pytest.raises(LimitRuntimeError, match="Operation limit exceeded"):
             compiled.apply(source={}, dest={})
 
     def test_lang_stack_annotated_in_compiled(self):
@@ -814,10 +814,10 @@ class TestRunCompiledEdgeCases:
         engine.main_pipeline._middlewares.clear()
 
     def test_operation_limit_in_run_compiled(self):
-        engine = build_default_engine(limits=Limits(max_operations=0))
+        engine = build_default_engine(limits=Limits(run={'max_operations': 0}))
         spec = [{"op": "set", "path": "/x", "value": 1}]
         compiled = engine.compile(spec)
-        with pytest.raises(RuntimeError, match="Operation limit exceeded"):
+        with pytest.raises(LimitRuntimeError, match="Operation limit exceeded"):
             compiled.apply(source={}, dest={})
 
     def test_pipeline_signal_in_run_compiled(self):
@@ -936,14 +936,14 @@ class TestRunCompiledAsyncEdgeCases:
 
     async def test_operation_limit_in_run_compiled_async(self):
         import asyncio
-        engine = build_default_engine(limits=Limits(max_operations=0))
+        engine = build_default_engine(limits=Limits(run={'max_operations': 0}))
         spec = [{"op": "set", "path": "/x", "value": 1}]
         compiled = engine.compile(spec)
 
         async def run():
             return await compiled.apply_async(source={}, dest={})
 
-        with pytest.raises(RuntimeError, match="Operation limit exceeded"):
+        with pytest.raises(LimitRuntimeError, match="Operation limit exceeded"):
             await run()
 
     async def test_run_compiled_async_no_track_execution(self):
@@ -1167,11 +1167,11 @@ class TestForeachExecuteCompiledEdgeCases:
         assert result == {"last": ["a", 1]}
 
     def test_execute_compiled_max_items_exceeded(self):
-        engine = build_default_engine(limits=Limits(max_foreach_items=2))
+        engine = build_default_engine(limits=Limits(ops={'max_foreach_items': 2}))
         spec = [{"op": "foreach", "in": "/items", "as": "i",
                  "do": [{"op": "set", "path": "/r", "value": 1}]}]
         compiled = engine.compile(spec)
-        with pytest.raises(ValueError, match="exceeds maximum"):
+        with pytest.raises(LimitValueError, match="exceeds maximum"):
             compiled.apply(source={"items": [1, 2, 3]}, dest={})
 
     def test_execute_compiled_break_signal(self):
@@ -1270,11 +1270,11 @@ class TestWhileExecuteCompiledEdgeCases:
 
     def test_execute_compiled_while_max_iterations_exceeded(self):
         """Max iterations error in execute_compiled (line 424)."""
-        engine = build_default_engine(limits=Limits(max_loop_iterations=2))
+        engine = build_default_engine(limits=Limits(ops={'max_loop_iterations': 2}))
         spec = [{"op": "while", "cond": True,
                  "do": [{"op": "set", "path": "/n", "value": {"$add": ["${@:/n}", 1]}}]}]
         compiled = engine.compile(spec)
-        with pytest.raises(RuntimeError, match="exceeded maximum iterations"):
+        with pytest.raises(LimitRuntimeError, match="exceeded maximum iterations"):
             compiled.apply(source={}, dest={"n": 0})
 
     def test_execute_compiled_while_fallback_no_do_in_nested(self):
@@ -1343,6 +1343,7 @@ class TestIfExecuteCompiledEdgeCases:
 # ─────────────────────────────────────────────────────────────────────────────
 
 from j_perm import ActionMatcher, OpMatcher
+from j_perm.errors import LimitRecursionError, LimitRuntimeError, LimitTimeoutError, LimitValueError  # noqa: F401
 
 
 class _DoubleMatcher(ActionMatcher):

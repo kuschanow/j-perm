@@ -11,6 +11,7 @@ import pytest
 from j_perm import Limits, build_default_engine, build_default_async_engine
 from j_perm.text import parse_text
 from j_perm.handlers import constructs as _c
+from j_perm.errors import LimitRecursionError, LimitRuntimeError, LimitTimeoutError, LimitValueError  # noqa: F401
 
 
 def ev(value, source=None):
@@ -184,8 +185,11 @@ class TestCollectionErrors:
             ev({"$reverse": 5})
 
     def test_slice_not_list(self):
-        with pytest.raises(ValueError):
-            ev({"$slice": {"array": "abc"}})
+        with pytest.raises(ValueError, match="list or a string"):
+            ev({"$slice": {"array": 5}})
+
+    def test_slice_of_a_string(self):
+        assert ev({"$slice": {"array": "abcdef", "start": 1, "step": 2}}) == "bdf"
 
     def test_slice_str_spec(self):
         with pytest.raises(ValueError):
@@ -252,8 +256,8 @@ class TestCollectionErrors:
             ev({"$map": {"in": 5, "expr": 1}})
 
     def test_map_size_cap(self):
-        engine = build_default_engine(limits=Limits(map_filter_max_items=1))
-        with pytest.raises(ValueError):
+        engine = build_default_engine(limits=Limits(ops={'map_filter_max_items': 1}))
+        with pytest.raises(LimitValueError):
             engine.apply({"/r": {"$map": {"in": [1, 2], "expr": 0}}}, source={}, dest={})
 
 
@@ -369,8 +373,8 @@ class TestCollectionAsync:
             await aev({"$filter": "oops"})
 
     async def test_map_size_cap(self):
-        engine = build_default_async_engine(limits=Limits(map_filter_max_items=1))
-        with pytest.raises(ValueError):
+        engine = build_default_async_engine(limits=Limits(ops={'map_filter_max_items': 1}))
+        with pytest.raises(LimitValueError):
             await engine.apply_async({"/r": {"$map": {"in": [1, 2], "expr": 0}}}, source={}, dest={})
 
 
@@ -443,13 +447,13 @@ class TestCollectionDSL:
         assert one("/r = flatten([[1],[2]])") == {"$flatten": [[1], [2]]}
         assert one("/r = flatten([[1]], depth: 2)") == {"$flatten": {"array": [[1]], "depth": 2}}
 
-    def test_lslice(self):
-        assert one("/r = lslice([1,2,3,4])") == {"$slice": {"array": [1, 2, 3, 4]}}
-        assert one("/r = lslice([1,2,3,4], 1)") == {"$slice": {"array": [1, 2, 3, 4], "start": 1}}
-        assert one("/r = lslice([1,2,3,4], 1, 3)") == {
+    def test_slice_text(self):
+        assert one("/r = slice([1,2,3,4])") == {"$slice": {"array": [1, 2, 3, 4]}}
+        assert one("/r = slice([1,2,3,4], 1)") == {"$slice": {"array": [1, 2, 3, 4], "start": 1}}
+        assert one("/r = slice([1,2,3,4], 1, 3)") == {
             "$slice": {"array": [1, 2, 3, 4], "start": 1, "end": 3},
         }
-        assert one("/r = lslice([1,2,3,4,5], 0, 5, 2)") == {
+        assert one("/r = slice([1,2,3,4,5], 0, 5, 2)") == {
             "$slice": {"array": [1, 2, 3, 4, 5], "start": 0, "end": 5, "step": 2},
         }
 
@@ -474,7 +478,7 @@ class TestCollectionDSL:
         }
 
     def test_regex_groups_named(self):
-        assert one('/r = regex_groups("(?P<u>a)", "a", named: true)') == {
+        assert one('/r = regex_groups("a", "(?P<u>a)", named: true)') == {
             "$regex_groups": {"pattern": "(?P<u>a)", "string": "a", "named": True},
         }
 

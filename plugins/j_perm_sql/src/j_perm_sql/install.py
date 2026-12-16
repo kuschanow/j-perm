@@ -1,15 +1,9 @@
-"""Wiring SQL support into an engine.
+"""Wiring SQL support into an engine: :class:`SqlPlugin` / :class:`SqlWritePlugin`
+for :class:`j_perm.EngineBuilder`::
 
-Two equivalent entry points:
+    engine = EngineBuilder().use(SqlPlugin(executor)).build()
 
-* :class:`SqlPlugin` / :class:`SqlWritePlugin` — for :class:`j_perm.EngineBuilder`::
-
-      engine = EngineBuilder().use(SqlPlugin(executor)).build()
-
-* :func:`install_sql` / :func:`install_sql_write` — patch an engine that is
-  already built (e.g. one you assembled by hand).
-
-Both register the isolated SQL pipeline, the single top-level operation
+They register the isolated SQL pipeline, the single top-level operation
 (``op: sql`` / ``op: sql_write``) and, optionally, the ``sql{ … }`` text block.
 """
 from __future__ import annotations
@@ -17,7 +11,6 @@ from __future__ import annotations
 import inspect
 from typing import Any, Callable, Optional
 
-from j_perm import ActionNode, OpMatcher, StageNode
 
 from .dialect import RenderOptions
 from .handler import AsyncSqlHandler, SqlHandler, SqlRenderer
@@ -28,7 +21,7 @@ from .pipeline import (
     build_sql_write_pipeline,
 )
 
-__all__ = ["SqlPlugin", "SqlWritePlugin", "install_sql", "install_sql_write"]
+__all__ = ["SqlPlugin", "SqlWritePlugin"]
 
 
 def _handler(executor: Callable[..., Any], renderer: SqlRenderer):
@@ -82,19 +75,6 @@ class _SqlPluginBase:
 
     # -- patch a built engine -----------------------------------------------
 
-    def install_into(self, engine: Any) -> Any:
-        engine.register_pipeline(self._pipeline_name, self._pipeline())
-        engine.main_pipeline.registry.register(ActionNode(
-            name=self.op, priority=10, matcher=OpMatcher(self.op), handler=self._op_handler()))
-        ops = engine.restrictions.get("ops")
-        if ops is not None:
-            ops.add_group("io", [self.op])
-        if self.text_syntax:
-            name, stage, matcher = self._text_stage()
-            engine.main_pipeline.stages.register(StageNode(
-                name=name, priority=1500, matcher=matcher, processor=stage))
-        return engine
-
 
 class SqlPlugin(_SqlPluginBase):
     """Read-only SQL (``SELECT``) support.
@@ -129,23 +109,3 @@ class SqlWritePlugin(_SqlPluginBase):
     _read_only = False
     _default_op = "sql_write"
     _build_pipeline = staticmethod(build_sql_write_pipeline)
-
-
-def install_sql(engine, executor, *, paramstyle: str = "qmark", dialect=None, op: str = "sql",
-                text_syntax: bool = True):
-    """Install read-only SQL support into an already-built *engine*.
-
-    Same arguments as :class:`SqlPlugin`.  Returns *engine* for chaining.
-    """
-    return SqlPlugin(executor, paramstyle=paramstyle, dialect=dialect, op=op,
-                     text_syntax=text_syntax).install_into(engine)
-
-
-def install_sql_write(engine, executor, *, paramstyle: str = "qmark", dialect=None,
-                      op: str = "sql_write", text_syntax: bool = True):
-    """Install write (DML) SQL support into an already-built *engine*.
-
-    Same arguments as :class:`SqlWritePlugin`.  Returns *engine* for chaining.
-    """
-    return SqlWritePlugin(executor, paramstyle=paramstyle, dialect=dialect, op=op,
-                          text_syntax=text_syntax).install_into(engine)

@@ -212,13 +212,13 @@ def test_exec_suite():
     assert d == {"op": "exec", "actions": [{"op": "set", "path": "/a", "value": 1}]}
 
 
-def test_op_generic_with_block():
-    d = one('op "custom"(x: 1) { /a = 2 }')
-    assert d == {"op": "custom", "x": 1, "do": [{"op": "set", "path": "/a", "value": 2}]}
+def test_custom_op_as_json_step():
+    assert one('{"op": "custom", "x": 1, "do": ["/a = 2"]}') == {
+        "op": "custom", "x": 1, "do": ["/a = 2"]}
 
 
-def test_op_generic_no_block():
-    assert one('op "custom"(x: 1)') == {"op": "custom", "x": 1}
+def test_op_is_not_a_keyword():
+    assert one('/a = op(1)') == {"op": "set", "path": "/a", "value": {"$func": "op", "args": [1]}}
 
 
 def test_serialize_from_pointer():
@@ -394,10 +394,18 @@ def test_str_funcs():
 
 
 def test_slice():
-    assert one('/r = slice("hello")')["value"] == {"$str_slice": {"string": "hello"}}
-    assert one('/r = slice("hello", 1)')["value"] == {"$str_slice": {"string": "hello", "start": 1}}
+    assert one('/r = slice("hello")')["value"] == {"$slice": {"array": "hello"}}
+    assert one('/r = slice("hello", 1)')["value"] == {"$slice": {"array": "hello", "start": 1}}
     assert one('/r = slice("hello", 1, 4)')["value"] == {
-        "$str_slice": {"string": "hello", "start": 1, "end": 4}}
+        "$slice": {"array": "hello", "start": 1, "end": 4}}
+
+
+def test_slice_works_on_strings_and_lists():
+    eng = build_default_engine()
+    out = eng.apply('/s = slice("hello", 1, 4)\n/l = slice([1, 2, 3, 4, 5], null, null, 2)\n'
+                    '/r = slice("abc", null, null, -1)', source={}, dest={})
+    assert out == {"s": "ell", "l": [1, 3, 5], "r": "cba"}
+
 
 
 def test_round():
@@ -408,18 +416,22 @@ def test_round():
 
 
 def test_regex():
-    assert one('/r = regex_match("a", "abc")')["value"] == {
-        "$regex_match": {"pattern": "a", "string": "abc"}}
-    assert one('/r = regex_search("a", "abc", flags: 2)')["value"] == {
-        "$regex_search": {"pattern": "a", "string": "abc", "flags": 2}}
-    assert one('/r = regex_findall("a", "aa")')["value"] == {
-        "$regex_findall": {"pattern": "a", "string": "aa"}}
-    assert one('/r = regex_groups("(a)", "a")')["value"] == {
-        "$regex_groups": {"pattern": "(a)", "string": "a"}}
-    assert one('/r = regex_replace("a", "b", "aa")')["value"] == {
-        "$regex_replace": {"pattern": "a", "replacement": "b", "string": "aa"}}
-    assert one('/r = regex_replace("a", "b", "aa", count: 1, flags: 2)')["value"] == {
-        "$regex_replace": {"pattern": "a", "replacement": "b", "string": "aa", "count": 1, "flags": 2}}
+    # the string comes first, as in replace / split / contains
+    assert one('/r = regex_match("abc", "a")')["value"] == {
+        "$regex_match": {"string": "abc", "pattern": "a"}}
+    assert one('/r = regex_search("abc", "a", flags: 2)')["value"] == {
+        "$regex_search": {"string": "abc", "pattern": "a", "flags": 2}}
+    assert one('/r = regex_findall("aa", "a")')["value"] == {
+        "$regex_findall": {"string": "aa", "pattern": "a"}}
+    assert one('/r = regex_groups("a", "(a)")')["value"] == {
+        "$regex_groups": {"string": "a", "pattern": "(a)"}}
+    assert one('/r = regex_replace("aa", "a", "b")')["value"] == {
+        "$regex_replace": {"string": "aa", "pattern": "a", "replacement": "b"}}
+    assert one('/r = regex_replace("aa", "a", "b", count: 1, flags: 2)')["value"] == {
+        "$regex_replace": {"string": "aa", "pattern": "a", "replacement": "b", "count": 1, "flags": 2}}
+    out = build_default_engine().apply(
+        r'/r = regex_replace("ann@host", "(\w+)@(\w+)", "\2 at \1")', source={}, dest={})
+    assert out == {"r": "host at ann"}
 
 
 def test_ref_and_raw_calls():
@@ -548,7 +560,7 @@ def test_multiline_dict_and_trailing_commas():
     assert d["value"] == {"name": "x", "tags": [1, 2]}
     assert one('/e = {\n}')["value"] == {}
     assert one('/f = {a: 1}')["value"] == {"a": 1}
-    assert one("/g = max([1, 2], reverse: true,)")["value"] == one("/g = max([1, 2], reverse: true)")["value"]
+    assert one("/g = sort([1, 2], reverse: true,)")["value"] == one("/g = sort([1, 2], reverse: true)")["value"]
 
 
 def test_crlf_line_endings():
@@ -572,7 +584,8 @@ def test_parse_expr_and_cache_returns_copies():
     ("/a = 1\n/b = @", "unexpected character '@'", 2, 6),
     ("foreach x /items { }", "unexpected '/items'; expected 'in'", 1, 11),
     ("if $(/x):\n    /a = 1", "blocks use braces", 1, 9),
-    ("if $(/x) { /a = 1", "unexpected end of input; expected a statement", 1, 18),
+    ("if $(/x) { /a = 1", "unexpected end of input; expected an operator, ';', '}'", 1, 18),
+    ("/a = 1 /b = 2", "unexpected '/b'; expected an operator, ';'", 1, 8),
     ("/a = 1 }", "unexpected '}'", 1, 8),
     ("/a =\n/b = 1", "unexpected end of line", 1, 5),
 ])
@@ -583,3 +596,91 @@ def test_syntax_errors_are_located(src, fragment, line, col):
     assert fragment in str(ei.value)
     assert (ei.value.lineno, ei.value.offset) == (line, col)
     assert isinstance(ei.value, SyntaxError)
+
+
+# -- JSON steps inline -----------------------------------------------------
+
+def test_json_step_inline():
+    assert steps('{"op": "set", "path": "/y", "value": 1}') == [
+        {"op": "set", "path": "/y", "value": 1}]
+
+
+def test_json_step_mixed_with_text():
+    src = '/x = 1\n{"/y": $(/a) + 1}; /z = $(@:/y)'
+    assert steps(src)[1] == {"/y": {"$add": [{"$ref": "/a"}, 1]}}
+    eng = build_default_engine()
+    assert eng.apply(src, source={"a": 5}, dest={}) == {"x": 1, "y": 6, "z": 6}
+
+
+def test_json_step_multiline_in_block():
+    src = '''foreach i in /items {
+        {
+            "op": "set",
+            "path": "/out/-",
+            "value": {"$mul": [$(&:/i), 10]}
+        }
+    }'''
+    eng = build_default_engine()
+    assert eng.apply(src, source={"items": [3, 1]}, dest={}) == {"out": [30, 10]}
+
+
+def test_json_step_shorthand_template():
+    eng = build_default_engine()
+    assert eng.apply('{"/z": "${/a}"}', source={"a": 5}, dest={}) == {"z": 5}
+
+
+# -- statement separators --------------------------------------------------
+
+@pytest.mark.parametrize("src, ret", [
+    ('def g() { return f(1) }', {"$func": "f", "args": [1]}),
+    ('def g() { return {"a": 1} }', {"a": 1}),
+    ('def g() { return }', None),
+])
+def test_return_takes_the_following_expression(src, ret):
+    assert one(src)["body"] == [{"$return": ret}]
+
+
+def test_block_statements_need_no_separator():
+    assert steps('if true { /a = 1 } /b = 2; exec { /c = 3 } {"/d": 4}') == [
+        {"op": "if", "cond": True, "then": [{"op": "set", "path": "/a", "value": 1}]},
+        {"op": "set", "path": "/b", "value": 2},
+        {"op": "exec", "actions": [{"op": "set", "path": "/c", "value": 3}]},
+        {"/d": 4},
+    ]
+
+
+def test_return_call_in_try():
+    src = ('def to_int(v) { try { return int($(&:/v)) } except { return 0 } }\n'
+           '/a = to_int("42"); /b = to_int("x")')
+    assert build_default_engine().apply(src, source={}, dest={}) == {"a": 42, "b": 0}
+
+
+# -- call validation -------------------------------------------------------
+
+@pytest.mark.parametrize("src, fragment", [
+    ("/r = f(by: 3)", "f(): function calls take positional arguments only (got by:)"),
+    ('/x = upper("a", "b")', "upper() takes 1 positional argument(s), got 2"),
+    ('/x = upper()', "upper() takes 1 positional argument(s), got 0"),
+    ('/x = round(1, 2, 3)', "round() takes 1 to 2 positional argument(s), got 3"),
+    ('/x = split("a", ",", foo: 1)', "split(): unknown option(s) foo (allowed: maxsplit)"),
+    ('/x = len([1], by: 1)', "len(): unknown option(s) by (allowed: none)"),
+])
+def test_call_arguments_are_validated(src, fragment):
+    from j_perm.text import TextSyntaxError
+    with pytest.raises(TextSyntaxError) as ei:
+        parse_text(src)
+    assert fragment in str(ei.value) and ei.value.lineno == 1
+
+
+def test_call_validation_in_expressions():
+    from j_perm.text import TextSyntaxError, parse_expr
+    with pytest.raises(TextSyntaxError, match="takes 1 positional"):
+        parse_expr("upper()")
+    assert parse_expr("concat()") == {"$concat": []}
+
+
+def test_single_quote_is_located():
+    from j_perm.text import TextSyntaxError
+    with pytest.raises(TextSyntaxError) as ei:
+        parse_text("/r = 'x'")
+    assert "unexpected character \"'\"" in str(ei.value) and ei.value.offset == 6

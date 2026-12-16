@@ -7,7 +7,6 @@ from .shorthands import (
     DeleteShorthandProcessor,
     AssignShorthandMatcher,
     AssignShorthandProcessor,
-    build_default_shorthand_stages,
 )
 
 __all__ = [
@@ -17,5 +16,4 @@ __all__ = [
     "DeleteShorthandProcessor",
     "AssignShorthandMatcher",
     "AssignShorthandProcessor",
-    "build_default_shorthand_stages",
 ]

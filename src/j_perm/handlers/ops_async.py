@@ -26,7 +26,7 @@ import asyncio
 import copy
 from typing import Any
 
-from ..core import AsyncActionHandler, CompiledSpec, ExecutionContext
+from ..core import catching, needs_rollback, AsyncActionHandler, CompiledSpec, ExecutionContext, branch_metadata
 from .merge import deep_merge
 from .ops import (
     SetHandler, CopyHandler, DeleteHandler,
@@ -134,7 +134,7 @@ class AsyncForeachHandler(ForeachHandler, AsyncActionHandler):
         if bool(await ctx.engine.process_value_async(step.get("parallel", False), ctx)):
             return await self._arun_parallel(step, ctx, compiled_body, arr, var, body)
 
-        snapshot = copy.deepcopy(ctx.dest)
+        snapshot = copy.deepcopy(ctx.dest) if needs_rollback(ctx) else None
         try:
             for elem in arr:
                 foreach_ctx = ctx.copy(new_temp_read_only={**ctx.temp_read_only, var: elem})
@@ -156,7 +156,8 @@ class AsyncForeachHandler(ForeachHandler, AsyncActionHandler):
         except ReturnSignal:
             raise  # Propagate without rollback
         except Exception:
-            ctx.dest = snapshot
+            if snapshot is not None:
+                ctx.dest = snapshot
             raise
 
         return ctx.dest
@@ -173,7 +174,10 @@ class AsyncForeachHandler(ForeachHandler, AsyncActionHandler):
         sem = asyncio.Semaphore(concurrency) if concurrency else None
 
         async def run_one(elem: Any) -> Any:
-            iter_ctx = ctx.copy(new_dest={}, new_temp_read_only={**ctx.temp_read_only, var: elem})
+            # own metadata: a sandbox entered / left in one branch must never
+            # change what a sibling branch may access
+            iter_ctx = ctx.copy(new_dest={}, new_temp_read_only={**ctx.temp_read_only, var: elem},
+                                new_metadata=branch_metadata(ctx.metadata))
             if compiled_body is not None:
                 return await compiled_body.run_body_async(iter_ctx)
             return await ctx.engine.run_body_async(body, iter_ctx)
@@ -184,19 +188,14 @@ class AsyncForeachHandler(ForeachHandler, AsyncActionHandler):
             async with sem:
                 return await run_one(elem)
 
-        snapshot = copy.deepcopy(ctx.dest)
+        # branches write to their own documents: ctx.dest is untouched until
+        # the merge below, so an error needs no rollback
         try:
             results = await asyncio.gather(*(guarded(elem) for elem in arr))
         except (BreakSignal, ContinueSignal) as exc:
-            ctx.dest = snapshot
             raise ValueError(
                 "$break/$continue is not supported in parallel foreach"
             ) from exc
-        except (ReturnSignal, ExitSignal):
-            raise
-        except Exception:
-            ctx.dest = snapshot
-            raise
 
         for result in results:
             ctx.dest = deep_merge(ctx.dest, result)
@@ -242,7 +241,7 @@ class AsyncWhileHandler(WhileHandler, AsyncActionHandler):
     async def _arun(self, step: Any, ctx: ExecutionContext, compiled_body: Any) -> Any:
         do_while = bool(await ctx.engine.process_value_async(step.get("do_while", False), ctx))
         body = step["do"]
-        snapshot = copy.deepcopy(ctx.dest)
+        snapshot = copy.deepcopy(ctx.dest) if needs_rollback(ctx) else None
 
         try:
             iteration = 0
@@ -269,7 +268,8 @@ class AsyncWhileHandler(WhileHandler, AsyncActionHandler):
         except (ReturnSignal, ExitSignal):
             raise
         except Exception:
-            ctx.dest = snapshot
+            if snapshot is not None:
+                ctx.dest = snapshot
             raise
 
         return ctx.dest
@@ -319,7 +319,7 @@ class AsyncIfHandler(IfHandler, AsyncActionHandler):
             return ctx.dest
 
         compiled_branch = nested.get(branch_key) if (nested and branch_key) else None
-        snapshot = copy.deepcopy(ctx.dest)
+        snapshot = copy.deepcopy(ctx.dest) if needs_rollback(ctx) else None
         try:
             if compiled_branch is not None:
                 return await compiled_branch.run_body_async(ctx)
@@ -327,7 +327,8 @@ class AsyncIfHandler(IfHandler, AsyncActionHandler):
         except (BreakSignal, ContinueSignal, ReturnSignal, ExitSignal):
             raise
         except Exception:
-            ctx.dest = snapshot
+            if snapshot is not None:
+                ctx.dest = snapshot
             raise
 
 
@@ -359,12 +360,13 @@ class AsyncExecHandler(ExecHandler, AsyncActionHandler):
                 else:
                     raise ValueError(f"Cannot find actions at {actions_ptr}")
         else:
-            actions = await ctx.engine.process_value_async(step["actions"], ctx)
+            actions = step["actions"]   # a spec: its steps run (and evaluate) one by one
 
         merge = bool(await ctx.engine.process_value_async(step.get("merge", False), ctx))
 
         if merge:
             return await ctx.engine.run_body_async(actions, ctx)
+        ctx.engine.processor.check_write("/", ctx)   # the result replaces the document
         exec_ctx = ctx.copy(new_dest={}, deepcopy_dest=False)
         return await ctx.engine.run_body_async(actions, exec_ctx)
 
@@ -419,8 +421,9 @@ class AsyncAssertHandler(AssertHandler, AsyncActionHandler):
 
     async def _return_value_async(self, step: Any, ctx: ExecutionContext, value: Any) -> Any:
         if "to_path" in step:
-            return ctx.engine.resolver.set(
-                await ctx.engine.process_value_async(step["to_path"], ctx), ctx.dest, value)
+            ctx.engine.processor.set(
+                await ctx.engine.process_value_async(step["to_path"], ctx), ctx, value)
+            return ctx.dest
         return value
 
     async def execute(self, step: Any, ctx: ExecutionContext) -> Any:
@@ -445,7 +448,7 @@ class AsyncAssertHandler(AssertHandler, AsyncActionHandler):
             except Exception:
                 if should_return:
                     return await self._return_value_async(step, ctx, False)
-                raise AssertionError(f"'{path}' does not exist in source")
+                raise AssertionError(f"'{path}' does not exist")
 
         if "equals" in step:
             expected = await ctx.engine.process_value_async(step["equals"], ctx)
@@ -493,8 +496,13 @@ class AsyncTryHandler(TryHandler, AsyncActionHandler):
         compiled_finally = nested.get("finally")
 
         try:
-            await self._run_body_async(do_actions, compiled_do, ctx)
-        except (BreakSignal, ContinueSignal, ReturnSignal, ExitSignal):
+            if except_actions is not None or finally_actions is not None:
+                with catching(ctx):
+                    await self._run_body_async(do_actions, compiled_do, ctx)
+            else:
+                await self._run_body_async(do_actions, compiled_do, ctx)
+        except (BreakSignal, ContinueSignal, ReturnSignal, ExitSignal, *FATAL_ERRORS):
+            # control flow, sandbox denials and limits pass through (finally still runs)
             if finally_actions is not None:
                 try:
                     await self._run_body_async(finally_actions, compiled_finally, ctx)

@@ -11,10 +11,11 @@ still works — parsing does not depend on the execution context.
 """
 from __future__ import annotations
 
-from typing import Any, List
+from typing import Any, List, Optional
 
 from ..core import ExecutionContext, StageMatcher, StageProcessor
 from . import parse_text
+from .functions import TextFunctions
 
 
 class TextStageMatcher(StageMatcher):
@@ -27,15 +28,23 @@ class TextStageMatcher(StageMatcher):
 
 
 class ParseTextStage(StageProcessor):
-    """Parse string steps into op-dicts; leave everything else as-is."""
+    """Parse string steps into op-dicts; leave everything else as-is.
+
+    *functions* is the engine's table of text functions (default: the core
+    ones).  Parses are cached, so an uncompiled text spec applied again and
+    again is parsed once.
+    """
 
     context_aware = False
+
+    def __init__(self, functions: Optional[TextFunctions] = None) -> None:
+        self.functions = functions
 
     def apply(self, steps: List[Any], ctx: ExecutionContext) -> List[Any]:
         out: List[Any] = []
         for s in steps:
             if isinstance(s, str):
-                out.extend(parse_text(s))
+                out.extend(parse_text(s, self.functions))
             else:
                 out.append(s)
         return out

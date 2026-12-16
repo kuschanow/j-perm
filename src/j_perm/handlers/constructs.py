@@ -32,7 +32,8 @@ import copy
 import json as _json
 import math
 import re
-from typing import Any, Mapping, Callable
+from collections.abc import Mapping
+from typing import Any, Callable
 
 import regex
 
@@ -89,12 +90,23 @@ _PRIMARY_KEY = {
 }
 
 
+#: constructs that also accept a bare (non-dict) argument and validate it themselves
+_BARE_ARGUMENT = frozenset({"$flatten", "$sort", "$unique", "$min", "$max", "$round",
+                            "$str_strip", "$str_lstrip", "$str_rstrip"})
+
+
 def check_spec_keys(key: str, fn: Callable) -> Callable:
     """Wrap construct *fn* to validate a dict argument.
 
     * a dict holding a ``$``-key is an *expression* (``{"$ref": …}``) and is
       passed as the construct's primary argument (``array`` / ``value``);
     * otherwise it is an options dict and unknown keys are rejected.
+
+    * any other argument is passed through to constructs that take a bare
+      value (``{"$sort": [...]}``, ``{"$str_strip": "  x "}``), a literal list
+      becomes the primary argument of the others that have one
+      (``{"$slice": [1, 2]}``), and the rest raise a ``ValueError`` that names
+      the options.
 
     Works for sync and async handlers alike (the check runs before *fn*).
     """
@@ -103,6 +115,13 @@ def check_spec_keys(key: str, fn: Callable) -> Callable:
 
     def checked(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
         spec = node[key]
+        if not isinstance(spec, Mapping):
+            if key in _BARE_ARGUMENT:
+                return fn(node, ctx)
+            if primary is not None and isinstance(spec, list):
+                return fn({key: {primary: spec}}, ctx)
+            raise ValueError(f"{key} takes an options dict ({', '.join(sorted(allowed))}), "
+                             f"got {type(spec).__name__}")
         if isinstance(spec, Mapping):
             if any(isinstance(k, str) and k.startswith("$") for k in spec):
                 if primary is None:
@@ -323,9 +342,11 @@ def _reverse_compute(value: Any) -> Any:
     raise ValueError(f"$reverse requires a string or list, got {type(value).__name__}")
 
 
-def _slice_compute(array: Any, start: Any, end: Any, step: Any) -> list:
+def _slice_compute(array: Any, start: Any, end: Any, step: Any) -> Any:
+    if isinstance(array, str):
+        return array[start:end:step]
     if not isinstance(array, (list, tuple)):
-        raise ValueError(f"$slice requires a list, got {type(array).__name__}")
+        raise ValueError(f"$slice requires a list or a string, got {type(array).__name__}")
     return list(array)[start:end:step]
 
 
@@ -610,13 +631,14 @@ def expand_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
 
         {"$expand": <value>}
 
-    By default j-perm evaluates a spec **once** — data read from the source
-    (``$ref``, ``${/x}``, ``copy`` …) is never interpreted, even if it contains
-    ``${…}`` or ``$``-constructs.  ``$expand`` opts in: it evaluates *value*,
-    then re-evaluates the result as spec until it stops changing (bounded by
-    ``value_max_depth``).  Only use it on data you trust.
+    In the default ``expand`` mode data is re-processed anyway, so this is
+    mostly useful in ``literal`` mode (``EngineBuilder(data="literal")`` or a
+    ``$literal`` region), where data read from the source (``$ref``,
+    ``${/x}``, ``copy`` …) is never interpreted.  ``$expand`` opts in: it
+    evaluates *value*, then re-evaluates the result as spec until it stops
+    changing (bounded by ``value_max_depth``).  Only use it on data you trust.
 
-    Examples::
+    Examples (literal mode)::
 
         # source: {"tmpl": "Hello ${/name}", "name": "Ann"}
         {"$ref": "/tmpl"}                  → "Hello ${/name}"
@@ -1029,8 +1051,6 @@ def make_add_handler(
     return add_handler
 
 
-# Default add_handler for backward compatibility
-add_handler = make_add_handler()
 
 
 def make_sub_handler(
@@ -1074,8 +1094,6 @@ def make_sub_handler(
     return sub_handler
 
 
-# Default sub_handler for backward compatibility
-sub_handler = make_sub_handler()
 
 
 def make_mul_handler(
@@ -1123,8 +1141,6 @@ def make_mul_handler(
     return mul_handler
 
 
-# Default mul_handler for backward compatibility
-mul_handler = make_mul_handler()
 
 
 def div_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
@@ -1202,8 +1218,6 @@ def make_pow_handler(
     return pow_handler
 
 
-# Default pow_handler for backward compatibility
-pow_handler = make_pow_handler()
 
 
 def mod_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
@@ -1319,8 +1333,6 @@ def make_str_split_handler(
             {"$str_split": {"string": "a:b:c", "delimiter": ":", "maxsplit": 1}}  → ["a", "b:c"]
         """
         spec = node["$str_split"]
-        if isinstance(spec, str):
-            raise ValueError("$str_split requires a dict with 'string' and 'delimiter'")
 
         string = ctx.engine.process_value(spec.get("string", ""), ctx)
         delimiter = ctx.engine.process_value(spec.get("delimiter", " "), ctx)
@@ -1330,8 +1342,6 @@ def make_str_split_handler(
     return str_split_handler
 
 
-# Default str_split_handler for backward compatibility
-str_split_handler = make_str_split_handler()
 
 
 def make_str_join_handler(
@@ -1365,8 +1375,6 @@ def make_str_join_handler(
             {"$str_join": {"array": [1, 2, 3], "separator": ","}}  → "1,2,3"
         """
         spec = node["$str_join"]
-        if isinstance(spec, str):
-            raise ValueError("$str_join requires a dict with 'array' and 'separator'")
 
         array = ctx.engine.process_value(spec.get("array", []), ctx)
         separator = ctx.engine.process_value(spec.get("separator", ""), ctx)
@@ -1375,8 +1383,6 @@ def make_str_join_handler(
     return str_join_handler
 
 
-# Default str_join_handler for backward compatibility
-str_join_handler = make_str_join_handler()
 
 
 def str_slice_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
@@ -1402,8 +1408,6 @@ def str_slice_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
         {"$str_slice": {"string": "hello", "start": -3}}  → "llo"
     """
     spec = node["$str_slice"]
-    if isinstance(spec, str):
-        raise ValueError("$str_slice requires a dict with 'string' and slice parameters")
 
     string = ctx.engine.process_value(spec.get("string", ""), ctx)
     start = ctx.engine.process_value(spec.get("start"), ctx)
@@ -1457,7 +1461,6 @@ def make_concat_handler(
     return concat_handler
 
 
-concat_handler = make_concat_handler()
 
 
 def str_upper_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
@@ -1638,8 +1641,6 @@ def make_str_replace_handler(
     return str_replace_handler
 
 
-# Default str_replace_handler for backward compatibility
-str_replace_handler = make_str_replace_handler()
 
 
 def str_contains_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
@@ -1762,8 +1763,6 @@ def make_regex_match_handler(
     return regex_match_handler
 
 
-# Default regex_match_handler for backward compatibility
-regex_match_handler = make_regex_match_handler()
 
 
 def make_regex_search_handler(
@@ -1806,7 +1805,6 @@ def make_regex_search_handler(
     return regex_search_handler
 
 
-regex_search_handler = make_regex_search_handler()
 
 
 def make_regex_findall_handler(
@@ -1851,7 +1849,6 @@ def make_regex_findall_handler(
     return regex_findall_handler
 
 
-regex_findall_handler = make_regex_findall_handler()
 
 
 def make_regex_replace_handler(
@@ -1901,7 +1898,6 @@ def make_regex_replace_handler(
     return regex_replace_handler
 
 
-regex_replace_handler = make_regex_replace_handler()
 
 
 def make_regex_groups_handler(
@@ -1952,7 +1948,6 @@ def make_regex_groups_handler(
     return regex_groups_handler
 
 
-regex_groups_handler = make_regex_groups_handler()
 
 
 def make_cast_handler(casters: Mapping[str, Any]) -> Any:
@@ -2134,6 +2129,7 @@ def slice_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
         {"$slice": {"array": <list>, "start": <int>, "end": <int>, "step": <int>}}
 
     Behavior:
+    * ``array`` may also be a string (the result is then a string)
     * ``start`` / ``end`` / ``step`` default to ``None`` (Python slice semantics)
     * Supports negative indices
 
@@ -2144,8 +2140,6 @@ def slice_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
         {"$slice": {"array": [1, 2, 3], "start": -2}}                → [2, 3]
     """
     spec = node["$slice"]
-    if isinstance(spec, str):
-        raise ValueError("$slice requires a dict with 'array' and slice parameters")
     array = ctx.engine.process_value(spec.get("array", []), ctx)
     start = ctx.engine.process_value(spec.get("start"), ctx)
     end = ctx.engine.process_value(spec.get("end"), ctx)
@@ -2327,7 +2321,7 @@ def unique_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
 
     Behavior:
     * ``key`` (optional) — pointer resolved within each element for comparison
-    * Unhashable elements are always kept (value-level twin of ``op: distinct``)
+    * dicts and lists are compared by value (value-level twin of ``op: distinct``)
 
     Examples::
 
@@ -2417,8 +2411,6 @@ def make_map_handler(
               → [2, 4, 6]
         """
         spec = node["$map"]
-        if isinstance(spec, str):
-            raise ValueError("$map requires a dict with 'in' and 'expr'")
         array = ctx.engine.process_value(spec["in"], ctx)
         var = ctx.engine.process_value(spec.get("as", "item"), ctx)
         expr = spec["expr"]
@@ -2432,8 +2424,6 @@ def make_map_handler(
     return map_handler
 
 
-# Default map_handler for backward compatibility
-map_handler = make_map_handler()
 
 
 def make_filter_handler(
@@ -2464,8 +2454,6 @@ def make_filter_handler(
               → [3, 4]
         """
         spec = node["$filter"]
-        if isinstance(spec, str):
-            raise ValueError("$filter requires a dict with 'in' and 'cond'")
         array = ctx.engine.process_value(spec["in"], ctx)
         var = ctx.engine.process_value(spec.get("as", "item"), ctx)
         cond = spec["cond"]
@@ -2480,5 +2468,3 @@ def make_filter_handler(
     return filter_handler
 
 
-# Default filter_handler for backward compatibility
-filter_handler = make_filter_handler()

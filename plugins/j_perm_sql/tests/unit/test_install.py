@@ -1,8 +1,8 @@
-"""Tests for install_sql / install_sql_write: handler selection, op, dialect."""
+"""Tests for SqlPlugin / SqlWritePlugin: handler selection, op, dialect."""
 import pytest
-from j_perm import build_default_engine
+from j_perm import EngineBuilder, build_default_engine
 
-from j_perm_sql import RenderOptions, install_sql, install_sql_write
+from j_perm_sql import RenderOptions, SqlPlugin, SqlWritePlugin
 from j_perm_sql.handler import AsyncSqlHandler, SqlHandler
 from j_perm_sql.pipeline import SQL_WRITE_PIPELINE_NAME
 
@@ -14,29 +14,23 @@ def _registered_handler(engine, op="sql"):
 
 class TestHandlerSelection:
     def test_sync_executor_registers_sync_handler(self):
-        engine = build_default_engine()
-        install_sql(engine, lambda sql, params: None)
+        engine = EngineBuilder().use(SqlPlugin(lambda sql, params: None)).build()
         assert isinstance(_registered_handler(engine), SqlHandler)
 
     def test_async_executor_registers_async_handler(self):
-        engine = build_default_engine()
 
         async def executor(sql, params):
             return None
 
-        install_sql(engine, executor)
+        engine = EngineBuilder().use(SqlPlugin(executor)).build()
         assert isinstance(_registered_handler(engine), AsyncSqlHandler)
 
-    def test_returns_engine(self):
-        engine = build_default_engine()
-        assert install_sql(engine, lambda s, p: None) is engine
 
 
 class TestEndToEnd:
     def test_sync_apply(self):
-        engine = build_default_engine()
         calls = []
-        install_sql(engine, lambda s, p: calls.append((s, p)) or [{"id": 1}])
+        engine = EngineBuilder().use(SqlPlugin(lambda s, p: calls.append((s, p)) or [{"id": 1}])).build()
         out = engine.apply(
             {"op": "sql", "to": "/rows", "query": {"$select": {"from": {"table": "t"}}}},
             source={}, dest={},
@@ -46,14 +40,13 @@ class TestEndToEnd:
 
     @pytest.mark.asyncio
     async def test_async_apply(self):
-        engine = build_default_engine()
         calls = []
 
         async def executor(sql, params):
             calls.append((sql, params))
             return [{"id": 2}]
 
-        install_sql(engine, executor)
+        engine = EngineBuilder().use(SqlPlugin(executor)).build()
         out = await engine.apply_async(
             {"op": "sql", "to": "/rows", "query": {"$select": {"from": {"table": "t"}}}},
             source={}, dest={},
@@ -61,16 +54,14 @@ class TestEndToEnd:
         assert out == {"rows": [{"id": 2}]}
 
     def test_custom_op_name(self):
-        engine = build_default_engine()
-        install_sql(engine, lambda s, p: "ok", op="query")
+        engine = EngineBuilder().use(SqlPlugin(lambda s, p: "ok", op="query")).build()
         assert isinstance(_registered_handler(engine, "query"), SqlHandler)
 
 
 class TestDialectAndParamstyle:
     def test_paramstyle(self):
-        engine = build_default_engine()
         calls = []
-        install_sql(engine, lambda s, p: calls.append((s, p)), paramstyle="numeric")
+        engine = EngineBuilder().use(SqlPlugin(lambda s, p: calls.append((s, p)), paramstyle="numeric")).build()
         engine.apply(
             {"op": "sql", "query": {"$select": {"from": {"table": "t"},
                                                 "where": {"$eq": [{"$col": "id"}, {"$val": 1}]}}}},
@@ -79,10 +70,8 @@ class TestDialectAndParamstyle:
         assert calls[0][0] == 'SELECT * FROM "t" WHERE "id" = $1'
 
     def test_dialect_overrides_paramstyle(self):
-        engine = build_default_engine()
         calls = []
-        install_sql(engine, lambda s, p: calls.append((s, p)),
-                    paramstyle="qmark", dialect=RenderOptions(identifier_quote="`"))
+        engine = EngineBuilder().use(SqlPlugin(lambda s, p: calls.append((s, p)), paramstyle="qmark", dialect=RenderOptions(identifier_quote="`"))).build()
         engine.apply(
             {"op": "sql", "query": {"$select": {"columns": ["id"], "from": {"table": "t"}}}},
             source={}, dest={},
@@ -92,37 +81,29 @@ class TestDialectAndParamstyle:
 
 class TestInstallSqlWrite:
     def test_sync_executor_registers_sync_handler(self):
-        engine = build_default_engine()
-        install_sql_write(engine, lambda sql, params: None)
+        engine = EngineBuilder().use(SqlWritePlugin(lambda sql, params: None)).build()
         assert isinstance(_registered_handler(engine, "sql_write"), SqlHandler)
 
     def test_async_executor_registers_async_handler(self):
-        engine = build_default_engine()
 
         async def executor(sql, params):
             return None
 
-        install_sql_write(engine, executor)
+        engine = EngineBuilder().use(SqlWritePlugin(executor)).build()
         assert isinstance(_registered_handler(engine, "sql_write"), AsyncSqlHandler)
 
     def test_registers_write_pipeline(self):
-        engine = build_default_engine()
-        install_sql_write(engine, lambda s, p: None)
+        engine = EngineBuilder().use(SqlWritePlugin(lambda s, p: None)).build()
         assert SQL_WRITE_PIPELINE_NAME in engine._pipelines
 
-    def test_returns_engine(self):
-        engine = build_default_engine()
-        assert install_sql_write(engine, lambda s, p: None) is engine
 
     def test_custom_op_name(self):
-        engine = build_default_engine()
-        install_sql_write(engine, lambda s, p: "ok", op="dml")
+        engine = EngineBuilder().use(SqlWritePlugin(lambda s, p: "ok", op="dml")).build()
         assert isinstance(_registered_handler(engine, "dml"), SqlHandler)
 
     def test_sync_insert_end_to_end(self):
-        engine = build_default_engine()
         calls = []
-        install_sql_write(engine, lambda s, p: calls.append((s, p)) or {"rowcount": 1})
+        engine = EngineBuilder().use(SqlWritePlugin(lambda s, p: calls.append((s, p)) or {"rowcount": 1})).build()
         out = engine.apply(
             {"op": "sql_write", "to": "/res", "query": {"$insert": {
                 "into": "users", "columns": ["name"], "values": [[{"$val": "Ann"}]]}}},
@@ -133,14 +114,13 @@ class TestInstallSqlWrite:
 
     @pytest.mark.asyncio
     async def test_async_update_end_to_end(self):
-        engine = build_default_engine()
         calls = []
 
         async def executor(sql, params):
             calls.append((sql, params))
             return {"rowcount": 2}
 
-        install_sql_write(engine, executor)
+        engine = EngineBuilder().use(SqlWritePlugin(executor)).build()
         out = await engine.apply_async(
             {"op": "sql_write", "to": "/res", "query": {"$update": {
                 "table": "users", "set": {"active": {"$val": False}}, "all": True}}},
@@ -150,10 +130,9 @@ class TestInstallSqlWrite:
         assert calls[0] == ('UPDATE "users" SET "active" = ?', [False])
 
     def test_install_write_only_without_read(self):
-        """Write install is self-contained: subqueries resolve without install_sql."""
-        engine = build_default_engine()
+        """Write install is self-contained: subqueries resolve without SqlPlugin."""
         calls = []
-        install_sql_write(engine, lambda s, p: calls.append((s, p)))
+        engine = EngineBuilder().use(SqlWritePlugin(lambda s, p: calls.append((s, p)))).build()
         engine.apply(
             {"op": "sql_write", "query": {"$insert": {
                 "into": "t", "query": {"$select": {"columns": ["id"], "from": {"table": "src"}}}}}},
@@ -162,9 +141,8 @@ class TestInstallSqlWrite:
         assert calls[0][0] == 'INSERT INTO "t" SELECT "id" FROM "src"'
 
     def test_paramstyle_applies_to_dml(self):
-        engine = build_default_engine()
         calls = []
-        install_sql_write(engine, lambda s, p: calls.append((s, p)), paramstyle="numeric")
+        engine = EngineBuilder().use(SqlWritePlugin(lambda s, p: calls.append((s, p)), paramstyle="numeric")).build()
         engine.apply(
             {"op": "sql_write", "query": {"$delete": {
                 "from": "t", "where": {"$eq": [{"$col": "id"}, {"$val": 7}]}}}},

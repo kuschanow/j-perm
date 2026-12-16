@@ -6,8 +6,24 @@ program -> EXPR_MODE nls expr nls
 
 block -> seps_opt
 block -> seps_opt stmts
+# Statements are separated by a newline or ';'.  A statement that ends with a
+# '}' block may be followed by the next one directly: `if x { } /a = 1`.
+# (Requiring the separator elsewhere keeps `return f(x)` one statement.)
 stmts -> stmt seps_opt
-stmts -> stmts stmt seps_opt
+stmts -> stmt_head stmt seps_opt
+stmt_head -> stmt seps
+stmt_head -> bstmt
+stmt_head -> stmt_head stmt seps
+stmt_head -> stmt_head bstmt
+bstmt -> ifst
+bstmt -> foreachst
+bstmt -> whilest
+bstmt -> tryst
+bstmt -> defst
+bstmt -> execblk
+bstmt -> literalst
+bstmt -> sandboxst
+bstmt -> jsonst
 seps_opt ->
 seps_opt -> seps_opt sep
 seps -> sep
@@ -31,12 +47,16 @@ stmt -> breakst
 stmt -> continuest
 stmt -> exitst
 stmt -> execst
-stmt -> opst
+stmt -> execblk
 stmt -> opfnst
 stmt -> callstmt
 stmt -> literalst
 stmt -> sandboxst
 stmt -> namespacest
+stmt -> jsonst
+
+# a JSON step written inline: {"op": "set", ...} or {"/path": value}
+jsonst -> dictx
 
 literalst -> 'literal' suite
 sandboxst -> 'sandbox' '(' args ')' suite
@@ -102,9 +122,7 @@ continuest -> 'continue'
 exitst -> 'exit'
 execst -> 'exec' POINTER
 execst -> 'exec' POINTER 'merge'
-execst -> 'exec' suite
-opst -> 'op' STRING '(' args ')' suite
-opst -> 'op' STRING '(' args ')'
+execblk -> 'exec' suite
 opfnst -> POINTER '=' opfn '(' args ')'
 opfn -> 'serialize'
 opfn -> 'deserialize'

@@ -68,7 +68,7 @@ LEXER_CONFIG = {
                     "foreach", "in", "while", "do", "if", "elif", "else",
                     "try", "except", "finally", "def", "return", "raise",
                     "break", "continue", "exit", "exec", "and", "or", "not", "exists",
-                    "true", "false", "null", "del", "assert", "op", "raw",
+                    "true", "false", "null", "del", "assert", "raw",
                     "serialize", "deserialize", "encode", "decode", "hash",
                 ], "emit": "KW"},
 

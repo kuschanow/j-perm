@@ -8,6 +8,7 @@ from j_perm.core import ExecutionContext
 from j_perm.handlers.merge import deep_merge, deep_update
 from j_perm.handlers.container_async import AsyncRecursiveDescentHandler
 from j_perm.handlers.special_async import AsyncSpecialResolveHandler
+from j_perm.errors import LimitRecursionError, LimitRuntimeError, LimitTimeoutError, LimitValueError  # noqa: F401
 
 
 class TestMergeUtils:
@@ -124,12 +125,12 @@ class TestAsyncEdgeBranches:
             await eng.apply_async(spec=spec, source={}, dest={})
 
     async def test_recursion_limit_direct(self):
-        eng = build_default_async_engine(limits=Limits(max_function_recursion_depth=5))
+        eng = build_default_async_engine(limits=Limits(run={'max_function_recursion_depth': 5}))
         spec = [
             {"$def": "loop", "body": [{"$func": "loop"}]},
             {"$func": "loop"},
         ]
-        with pytest.raises(RecursionError, match="recursion depth.*exceeded maximum"):
+        with pytest.raises(LimitRecursionError, match="recursion depth.*exceeded maximum"):
             await eng.apply_async(spec=spec, source={}, dest={})
 
 

@@ -19,7 +19,8 @@ from . import transform as _t
 from ._generated import lexer as _lexer
 from ._generated import parser as _parser
 
-_POINTER = r"(?:[@&!_]:)?/[^\s=]*"
+# [name:]/path, optionally followed by [] (append), as in the core text syntax
+_POINTER = r"(?:(?:[A-Za-z_][A-Za-z0-9_]*|[@&!_]):)?/[^\s=\[]*(?:\[\])?"
 
 
 def _header_re(tag: str) -> "re.Pattern[str]":
@@ -66,7 +67,10 @@ def _extract(s: str, header: "re.Pattern[str]", tag: str):
                         f"unexpected text after {tag}{{...}} block: {rest!r}; "
                         f"put separate statements in separate list elements"
                     )
-                return m.group(1), s[open_idx + 1:i]
+                dest = m.group(1)
+                if dest is not None and dest.endswith("[]"):   # /rows[] = … appends
+                    dest = dest[:-2].rstrip("/") + "/-"
+                return dest, s[open_idx + 1:i]
     raise ValueError(f"unbalanced braces in {tag}{{ … }} block")
 
 

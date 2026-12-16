@@ -17,7 +17,8 @@ from __future__ import annotations
 from ..errors import FATAL_ERRORS, LimitRecursionError
 
 import copy
-from typing import Any, Mapping, Callable
+from collections.abc import Mapping
+from typing import Any, Callable
 
 from ..core import ExecutionContext
 from .signals import RawValueSignal
@@ -243,8 +244,6 @@ async def round_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
 def make_str_split_handler(max_results: int = 100_000) -> AsyncSpecialFn:
     async def str_split_handler(node, ctx):
         spec = node["$str_split"]
-        if isinstance(spec, str):
-            raise ValueError("$str_split requires a dict with 'string' and 'delimiter'")
         string = await ctx.engine.process_value_async(spec.get("string", ""), ctx)
         delimiter = await ctx.engine.process_value_async(spec.get("delimiter", " "), ctx)
         maxsplit = await ctx.engine.process_value_async(spec.get("maxsplit", -1), ctx)
@@ -255,8 +254,6 @@ def make_str_split_handler(max_results: int = 100_000) -> AsyncSpecialFn:
 def make_str_join_handler(max_result_length: int = 10_000_000) -> AsyncSpecialFn:
     async def str_join_handler(node, ctx):
         spec = node["$str_join"]
-        if isinstance(spec, str):
-            raise ValueError("$str_join requires a dict with 'array' and 'separator'")
         array = await ctx.engine.process_value_async(spec.get("array", []), ctx)
         separator = await ctx.engine.process_value_async(spec.get("separator", ""), ctx)
         return _c._join_compute(array, separator, max_result_length)
@@ -265,8 +262,6 @@ def make_str_join_handler(max_result_length: int = 10_000_000) -> AsyncSpecialFn
 
 async def str_slice_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
     spec = node["$str_slice"]
-    if isinstance(spec, str):
-        raise ValueError("$str_slice requires a dict with 'string' and slice parameters")
     string = await ctx.engine.process_value_async(spec.get("string", ""), ctx)
     start = await ctx.engine.process_value_async(spec.get("start"), ctx)
     end = await ctx.engine.process_value_async(spec.get("end"), ctx)
@@ -282,7 +277,6 @@ def make_concat_handler(max_result_length: int = 10_000_000) -> AsyncSpecialFn:
     return concat_handler
 
 
-concat_handler = make_concat_handler()
 
 
 async def str_upper_handler(node, ctx):
@@ -490,8 +484,6 @@ async def reverse_handler(node, ctx):
 
 async def slice_handler(node, ctx):
     spec = node["$slice"]
-    if isinstance(spec, str):
-        raise ValueError("$slice requires a dict with 'array' and slice parameters")
     array = await ctx.engine.process_value_async(spec.get("array", []), ctx)
     start = await ctx.engine.process_value_async(spec.get("start"), ctx)
     end = await ctx.engine.process_value_async(spec.get("end"), ctx)
@@ -590,8 +582,6 @@ async def ceil_handler(node, ctx):
 def make_map_handler(max_items: int = 100_000) -> AsyncSpecialFn:
     async def map_handler(node, ctx):
         spec = node["$map"]
-        if isinstance(spec, str):
-            raise ValueError("$map requires a dict with 'in' and 'expr'")
         array = await ctx.engine.process_value_async(spec["in"], ctx)
         var = await ctx.engine.process_value_async(spec.get("as", "item"), ctx)
         expr = spec["expr"]
@@ -604,14 +594,11 @@ def make_map_handler(max_items: int = 100_000) -> AsyncSpecialFn:
     return map_handler
 
 
-map_handler = make_map_handler()
 
 
 def make_filter_handler(max_items: int = 100_000) -> AsyncSpecialFn:
     async def filter_handler(node, ctx):
         spec = node["$filter"]
-        if isinstance(spec, str):
-            raise ValueError("$filter requires a dict with 'in' and 'cond'")
         array = await ctx.engine.process_value_async(spec["in"], ctx)
         var = await ctx.engine.process_value_async(spec.get("as", "item"), ctx)
         cond = spec["cond"]
@@ -625,4 +612,3 @@ def make_filter_handler(max_items: int = 100_000) -> AsyncSpecialFn:
     return filter_handler
 
 
-filter_handler = make_filter_handler()

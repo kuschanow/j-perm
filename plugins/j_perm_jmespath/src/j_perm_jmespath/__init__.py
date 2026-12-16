@@ -24,6 +24,7 @@ can pass your own ``jmespath.Options`` (e.g. with ``custom_functions``).
 """
 from __future__ import annotations
 
+import copy
 from typing import Any, Optional
 
 import jmespath
@@ -97,6 +98,14 @@ class _Roots(dict):
 
     def items(self) -> list:  # type: ignore[override]
         return [(n, self._read(n)) for n in self]
+
+    def __copy__(self) -> dict:
+        return dict(self.items())
+
+    def __deepcopy__(self, memo: dict) -> dict:
+        # a result holding the root (``${?@}``, ``${?[@]}``) becomes plain data;
+        # copying the object itself would copy the context and the engine
+        return copy.deepcopy(dict(self.items()), memo)
 
 
 class JmesPathPlugin:

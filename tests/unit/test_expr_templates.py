@@ -4,6 +4,7 @@ import pytest
 
 from j_perm import EngineBuilder, Limits, build_default_engine
 from j_perm.handlers.template import TemplSubstHandler, render_template_value
+from j_perm.errors import LimitRecursionError, LimitRuntimeError, LimitTimeoutError, LimitValueError  # noqa: F401
 
 
 @pytest.fixture
@@ -60,6 +61,8 @@ class TestMixedStrings:
     def test_nested_expression_is_rejected(self, eng):
         with pytest.raises(ValueError, match="cannot be nested"):
             run(eng, {"/t": "${int:${= 1}}"})
+        with pytest.raises(ValueError, match="cannot be nested"):
+            run(eng, {"/t": "${/a/${= 1}}"})
 
     async def test_async_engine(self):
         eng = EngineBuilder().build_async()
@@ -81,8 +84,8 @@ class TestConcat:
             run(eng, {"/x": {"$concat": "abc"}})
 
     def test_limit(self):
-        eng = EngineBuilder(limits=Limits(str_max_join_result=3)).build()
-        with pytest.raises(ValueError, match="exceeding"):
+        eng = EngineBuilder(limits=Limits(ops={'str_max_join_result': 3})).build()
+        with pytest.raises(LimitValueError, match="exceeding"):
             eng.apply({"/x": {"$concat": ["ab", "cd"]}}, source={}, dest={})
 
     async def test_async(self):

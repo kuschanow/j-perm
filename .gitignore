@@ -159,3 +159,6 @@ cython_debug/
 .vscode/
 
 celerybeat-schedule.db
+
+# benchmark virtualenv
+benchmarks/.venv/

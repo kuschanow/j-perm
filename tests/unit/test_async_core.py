@@ -20,6 +20,7 @@ from j_perm import (
 )
 from j_perm.core import AsyncStageProcessor, AsyncMiddleware, AsyncActionHandler
 from j_perm.processors.pointer_processor import PointerProcessor
+from j_perm.errors import LimitRecursionError, LimitRuntimeError, LimitTimeoutError, LimitValueError  # noqa: F401
 
 
 class TestAsyncStageProcessor:
@@ -711,7 +712,7 @@ class TestAsyncPipelineExtended:
 
         pipeline = Pipeline(registry=registry)
         ctx = ExecutionContext(source={}, dest={}, engine=engine_obj)
-        with pytest.raises(RuntimeError, match="Operation limit exceeded"):
+        with pytest.raises(LimitRuntimeError, match="Operation limit exceeded"):
             await pipeline.run_async({}, ctx)
 
 
@@ -969,7 +970,7 @@ class TestEngineAsyncExtended:
         )
 
         ctx = ExecutionContext(source={}, dest={}, engine=engine)
-        with pytest.raises(RecursionError):
+        with pytest.raises(LimitRecursionError):
             await engine.process_value_async(0, ctx)
 
     @pytest.mark.asyncio

@@ -1,14 +1,13 @@
 """End-to-end integration tests for DML through engine.apply / apply_async."""
 import pytest
-from j_perm import build_default_engine
+from j_perm import EngineBuilder, build_default_engine
 
-from j_perm_sql import install_sql_write
+from j_perm_sql import SqlWritePlugin
 
 
 def _engine(**kw):
-    engine = build_default_engine()
     calls = []
-    install_sql_write(engine, lambda sql, params: calls.append((sql, params)) or {"rowcount": 1}, **kw)
+    engine = EngineBuilder().use(SqlWritePlugin(lambda sql, params: calls.append((sql, params)) or {"rowcount": 1}, **kw)).build()
     return engine, calls
 
 
@@ -118,14 +117,13 @@ class TestSafety:
 class TestAsyncIntegration:
     @pytest.mark.asyncio
     async def test_async_delete(self):
-        engine = build_default_engine()
         calls = []
 
         async def executor(sql, params):
             calls.append((sql, params))
             return {"rowcount": 3}
 
-        install_sql_write(engine, executor, paramstyle="named")
+        engine = EngineBuilder().use(SqlWritePlugin(executor, paramstyle="named")).build()
         out = await engine.apply_async(
             {"op": "sql_write", "to": "/res", "query": {"$delete": {
                 "from": "t", "where": {"$eq": [{"$col": "id"}, {"$val": 7}]}}}},

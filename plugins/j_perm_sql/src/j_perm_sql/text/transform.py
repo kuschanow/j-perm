@@ -65,6 +65,10 @@ def xv(n):
     if name == "cmp":
         if len(ch) == 2:  # addx cmp_in
             inlist = [_raw(e) for e in _flat(kids(ch[1])[2])]
+            if len(inlist) == 1 and isinstance(inlist[0], dict):
+                # a single data expression — in ($(/ids)) — is the whole list,
+                # expanded to one placeholder per item (a scalar still works)
+                return {"$in": [xv(ch[0]), inlist[0]]}
             return {"$in": [xv(ch[0]), inlist]}
         op = tv(_first(ch[1]))
         m = {"=": "$eq", "<>": "$ne", "!=": "$ne", "<": "$lt", "<=": "$lte",

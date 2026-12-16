@@ -20,6 +20,7 @@ from j_perm import (
 )
 from j_perm.core import _repr_step, _format_lang_stack
 from j_perm.processors.pointer_processor import PointerProcessor
+from j_perm.errors import LimitRecursionError, LimitRuntimeError, LimitTimeoutError, LimitValueError  # noqa: F401
 
 
 class TestExecutionContext:
@@ -1096,7 +1097,7 @@ class TestEngineExtended:
         )
 
         ctx = ExecutionContext(source={}, dest={}, engine=engine)
-        with pytest.raises(RecursionError):
+        with pytest.raises(LimitRecursionError):
             engine.process_value(0, ctx)
 
     def test_run_pipeline_debug_logging(self):

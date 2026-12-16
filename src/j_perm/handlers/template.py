@@ -19,7 +19,8 @@ Built-in casters (imported from ``casters`` module)
 ----------------------------------------------------
 * ``int``   – cast to integer
 * ``float`` – cast to float
-* ``bool``  – cast to boolean (``int(x)`` then ``bool``)
+* ``bool``  – cast to boolean (``"true"``/``"false"``, ``"yes"``/``"no"``,
+  ``"on"``/``"off"``, ``"1"``/``"0"`` …; any other string raises)
 * ``str``   – cast to string
 
 Expressions (``${= …}``)
@@ -49,8 +50,11 @@ from __future__ import annotations
 from ..errors import FATAL_ERRORS, LimitValueError
 from ..namespaces import PREFIX_RE as _NS_PREFIX_RE
 
+import copy
 import json
-from typing import Any, Callable, Mapping
+import re
+from collections.abc import Mapping
+from typing import Any, Callable
 
 from ..core import ActionHandler, ActionMatcher, DeferredValue, ExecutionContext
 from ..casters import BUILTIN_CASTERS
@@ -74,30 +78,38 @@ def render_template_value(val: Any) -> str:
     return str(val)
 
 
-def _expr_body_start(s: str, i: int) -> int | None:
-    """If ``s[i:]`` starts with ``${`` + optional spaces + ``=``, return the index
-    just after ``=``; else ``None``."""
+#: quote characters of the ``${= …}`` text syntax
+TEXT_QUOTES = "\"'"
+#: default quote characters of a plugin's template language
+DEFAULT_PREFIX_QUOTES = "\"'`"
+
+
+def _find_close(s: str, i: int, languages: tuple = ()) -> int:
+    """Index of the ``}`` closing the placeholder opened by ``${`` at *i*; -1 if none.
+
+    Ordinary placeholders (pointers, casts) nest only through ``${``.  Bodies
+    written in a language — ``${= …}`` text syntax, or a plugin's
+    ``${<prefix> …}`` (JMESPath ``${? …}``) — balance bare ``{``/``}`` and skip
+    the language's quoted literals, so ``${? {a: x, b: y}}`` and
+    ``${= {"k": 1}}`` work.  *languages* is a tuple of ``(prefix, quotes)``,
+    longest prefix first.
+    """
     j = i + 2
     while j < len(s) and s[j] in " \t":
         j += 1
-    return j + 1 if j < len(s) and s[j] == "=" else None
-
-
-def _find_close(s: str, i: int) -> int:
-    """Index of the ``}`` closing the placeholder opened by ``${`` at *i*; -1 if none.
-
-    Ordinary placeholders nest only through ``${``.  ``${= …}`` bodies are text
-    syntax, so they also balance bare ``{``/``}`` and skip ``"…"`` literals.
-    """
-    expr_start = _expr_body_start(s, i)
-    if expr_start is not None:
+    if j < len(s) and s[j] == "=":
+        start, quotes = j + 1, TEXT_QUOTES
+    else:
+        start, quotes = next(((j + len(p), q) for p, q in languages if s.startswith(p, j)),
+                             (None, ""))
+    if start is not None:
         depth = 0
-        j = expr_start
+        j = start
         while j < len(s):
             ch = s[j]
-            if ch == '"':
+            if ch in quotes:
                 j += 1
-                while j < len(s) and s[j] != '"':
+                while j < len(s) and s[j] != ch:
                     j += 2 if s[j] == "\\" else 1
             elif ch == "{":
                 depth += 1
@@ -191,9 +203,15 @@ class TemplSubstHandler(ActionHandler):
             casters: Mapping[str, Callable] | None = None,
             expr_resolvers: Mapping[str, ExprResolver] | None = None,
             max_result_length: int = 10_000_000,
+            text_functions: Any = None,
     ) -> None:
+        self._text_functions = text_functions
         self._casters = dict(casters) if casters else BUILTIN_CASTERS
         self._resolvers: dict[str, ExprResolver] = dict(expr_resolvers or {})
+        # longest first, so "??" wins over "?"
+        self._languages = tuple(
+            (p, getattr(self._resolvers[p], "quotes", DEFAULT_PREFIX_QUOTES))
+            for p in sorted(self._resolvers, key=len, reverse=True))
         self._max_len = max_result_length
 
     # -- public -------------------------------------------------------------
@@ -202,9 +220,11 @@ class TemplSubstHandler(ActionHandler):
         if not isinstance(step, str):
             return step
 
-        # If entire string is one template expression, return native type
-        if step.startswith("${") and _find_close(step, 0) == len(step) - 1:
-            return self._resolve_expr(step[2:-1], ctx)
+        # If entire string is one template expression, return native type —
+        # a copy of a container, never the live data (like ``$ref``)
+        if step.startswith("${") and _find_close(step, 0, self._languages) == len(step) - 1:
+            value = self._resolve_expr(step[2:-1], ctx)
+            return copy.deepcopy(value) if isinstance(value, (dict, list)) else value
 
         parts = list(self._iter_parts(step, ctx.engine.is_literal(ctx)))
         if any(k == "ph" and b.lstrip().startswith("=") for k, b in parts):
@@ -217,8 +237,7 @@ class TemplSubstHandler(ActionHandler):
 
     # -- internal -----------------------------------------------------------
 
-    @staticmethod
-    def _iter_parts(tmpl: str, unescape: bool = True):
+    def _iter_parts(self, tmpl: str, unescape: bool = True):
         """Yield ``("lit", text)`` / ``("ph", body)`` parts.
 
         With *unescape* (literal mode) the ``$${`` / ``$$`` escapes in literal
@@ -237,7 +256,7 @@ class TemplSubstHandler(ActionHandler):
                 i += 2
                 continue
             if tmpl[i:i + 2] == "${":
-                j = _find_close(tmpl, i)
+                j = _find_close(tmpl, i, self._languages)
                 if j != -1:
                     if buf:
                         yield "lit", "".join(buf)
@@ -264,10 +283,7 @@ class TemplSubstHandler(ActionHandler):
             if kind == "lit":
                 out.append(body)
             elif body.lstrip().startswith("="):
-                raise ValueError(
-                    f"'${{{body}}}' cannot be nested inside another placeholder; "
-                    "put the whole computation in one ${= ...} (casts: ${int:= ...})"
-                )
+                raise _nested_expression_error(body)
             else:
                 out.append(render_template_value(self._resolve_expr(body, ctx)))
         return self._check_len("".join(out))
@@ -312,10 +328,11 @@ class TemplSubstHandler(ActionHandler):
         #    pipeline evaluates next (sync or async alike).
         if expr.startswith("="):
             from ..text import parse_expr
-            return DeferredValue(parse_expr(expr[1:]))
+            return DeferredValue(parse_expr(expr[1:], self._text_functions))
 
         # 3) Plugin-provided prefixes (``${? …}`` …)
-        for prefix, resolver in self._resolvers.items():
+        for prefix, _ in self._languages:
+            resolver = self._resolvers[prefix]
             if expr.startswith(prefix):
                 ctx.engine.guard(ctx, "templates", prefix)
                 body = expr[len(prefix):].lstrip()
@@ -323,9 +340,26 @@ class TemplSubstHandler(ActionHandler):
                     body = self.substitute(body, ctx)
                 return resolver(body, ctx)
 
-        # 4) Nested template
+        # ``${? …}`` is the JMESPath plugin's prefix; without the plugin it
+        # must not silently read a source key named "?…"
+        if expr.startswith("?"):
+            raise ValueError(
+                "'${? …}' templates need the JMESPath plugin: "
+                "pip install j-perm-jmespath; EngineBuilder().use(JmesPathPlugin())")
+
+        # 4) Nested template.
+        #    * the whole expression is one placeholder (``${int:${&:/x}}``):
+        #      its value, as is;
+        #    * placeholders inside a path (``${/user/${/key}}``): expand them,
+        #      then read the pointer they spell.  The expanded text is only
+        #      ever a pointer — never a caster / prefix / expression.
         if _has_unescaped_placeholder(expr):
-            return self.substitute(expr, ctx)
+            if expr.startswith("${") and _find_close(expr, 0, self._languages) == len(expr) - 1:
+                inner = expr[2:-1]
+                if inner.lstrip().startswith("="):
+                    raise _nested_expression_error(inner)
+                return self._resolve_expr(inner, ctx)
+            expr = self.substitute(expr, ctx).strip()
 
         # 5) Pointer: ``/path``, ``<namespace>:/path`` (``dest:/x``, ``@:/x``),
         # or a bare ``path``.  ``word:/…`` always names a namespace, so a typo
@@ -340,12 +374,29 @@ class TemplSubstHandler(ActionHandler):
         except FATAL_ERRORS:
             raise
         except Exception:
+            if _LOOKS_LIKE_EXPRESSION.search(expr):
+                raise ValueError(
+                    f"'${{{expr}}}' reads the pointer {pointer!r}, which does not exist — "
+                    f"it looks like an expression: write ${{= ...}} with $( ) around "
+                    f"pointers, e.g. '${{= $({expr.split()[0]}) ...}}'") from None
             return None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Unescape function (registered as UnescapeRule by factory)
 # ─────────────────────────────────────────────────────────────────────────────
+
+
+#: a missing pointer that contains a spaced operator was meant as an
+#: expression (``${/age >= 18}``); real keys rarely look like that
+_LOOKS_LIKE_EXPRESSION = re.compile(
+    r"\s(?:[<>!=]=|[<>+*/%-]|and|or|not|in|\?\?|\*\*)\s")
+
+
+def _nested_expression_error(body: str) -> ValueError:
+    return ValueError(
+        f"'${{{body}}}' cannot be nested inside another placeholder; "
+        "put the whole computation in one ${= ...} (casts: ${int:= ...})")
 
 
 def template_unescape(obj: Any) -> Any:

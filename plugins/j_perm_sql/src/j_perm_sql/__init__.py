@@ -27,7 +27,7 @@ from .constructs import build_sql_specials
 from .constructs_write import build_sql_write_specials
 from .dialect import PLACEHOLDER, RenderOptions
 from .handler import AsyncSqlHandler, SqlHandler, SqlRenderer
-from .install import SqlPlugin, SqlWritePlugin, install_sql, install_sql_write
+from .install import SqlPlugin, SqlWritePlugin
 from .pipeline import (
     SQL_PIPELINE_NAME,
     SQL_WRITE_PIPELINE_NAME,
@@ -39,8 +39,6 @@ from .render import fragment, is_fragment, is_query, render
 __all__ = [
     "SqlPlugin",
     "SqlWritePlugin",
-    "install_sql",
-    "install_sql_write",
     "RenderOptions",
     "PLACEHOLDER",
     "SqlHandler",

@@ -1,0 +1,147 @@
+# Changelog
+
+## 2.0.0
+
+A breaking release that tightens the language before its public announcement.
+Step-by-step upgrade instructions: [Migration from 1.x](https://github.com/kuschanow/j-perm/wiki/Migration-from-1.x).
+
+### Packaging
+
+- **JMESPath moved to a plugin.** `${? …}` templates need `pip install j-perm-jmespath` and
+  `EngineBuilder().use(JmesPathPlugin())`; without it they raise an error with that hint.
+  The core depends only on `regex`; YAML support is the optional `j-perm[yaml]` extra.
+- `LICENSE` (MIT) in the core and both plugins; `j_perm.__version__`.
+
+### Engine assembly
+
+- **`EngineBuilder` with plugins:** `EngineBuilder(limits=…).use(PluginA()).use(PluginB()).build()`
+  (or `.build_async()`). A plugin is an object with `install(builder)`. `build_default_engine()` /
+  `build_default_async_engine()` remain as shortcuts.
+- **Registry kinds.** Everything the builder collects is a registry kind with a pair of methods,
+  `add_<kind>(…)` / `remove_<kind>(key)` (`remove_op`, `remove_construct`, `remove_stage`,
+  `remove_namespace`, …), plus the generic `add(kind, …)` / `remove(kind, *keys)`. Removing a key
+  that is not registered is an error. `remove_*` takes out exactly what is registered at that
+  point (e.g. after a `.use()`).
+- Plugins define their own kinds with `RegistryKind`; declared as a `j_perm.registries` entry point,
+  their `add_*` / `remove_*` methods appear on every builder as soon as the package is installed.
+- `builder.copy()` gives an independent builder to derive variants from;
+  `builder.registered(kind)` / `builder.registry_kinds()` for introspection.
+- The text syntax and the JSON shorthands are ordinary stages (`"parse_text"`,
+  `"assign_shorthand"`, …) and can be removed like anything else.
+- `EngineBuilder(constructs=…)` selects built-ins by group, name or pattern
+  (`["refs", "logic", "$str_*"]`) or installs a `{"$name": fn}` mapping as is.
+  `j_perm.construct_groups` exposes `CONSTRUCT_GROUPS` and `select_constructs`; the 1.x
+  handler maps (`CORE_HANDLERS`, `get_all_handlers`, …) were removed, and so were the
+  module-level handler instances built with default limits (`add_handler`, `map_handler`, …;
+  the `make_*` factories remain), the `Stage` alias of `StageProcessor`, and the
+  `register_text_stage` / `build_default_shorthand_stages` helpers (an engine assembled
+  without the builder registers the stage classes itself).
+
+### Text syntax
+
+- **Braces and `;` instead of indentation.** Blocks are `{ … }`; statements are separated by a
+  newline or `;`, so whole scripts fit on one line.
+- A JSON object can be a statement of its own (`{"op": "custom", …}` among text steps).
+  The `op "name"(…)` statement was removed — use a JSON step.
+- `slice()` works on strings and lists (`lslice` was removed); regex functions take the string
+  first: `regex_replace(string, pattern, replacement)`, like `replace` / `split` / `contains`.
+- Calls are checked at parse time (arity, named arguments); syntax errors carry line and column.
+- Syntax errors raise `TextSyntaxError` (a `SyntaxError`; 1.x raised a plain `ValueError`).
+
+### Templates and evaluation
+
+- `${= expression}` evaluates a text-syntax expression inside a template.
+- A missing pointer that contains a spaced operator (`${/age >= 18}`) raises a `ValueError`
+  suggesting `${= …}` instead of quietly giving `None`.
+- Bodies of template languages — `${= …}` and plugin prefixes such as `${? …}` — balance braces
+  and skip quoted literals, so JMESPath multiselect hashes work: `${? users[].{n: name}}`.
+- Nested templates compose a pointer: `${/user/${/key}}` reads `/user/<value of /key>`.
+- `??` is a true null-coalesce (only `null` / missing falls through; `0 ?? 5` is `0`).
+- The `bool` caster understands `"true"`, `"false"`, `"yes"`, `"no"`, … and rejects other strings.
+- Evaluation modes: re-processing of computed values (expand) stays the default; one-pass
+  literal evaluation is opt-in with `EngineBuilder(data="literal")` or a `$literal` / `literal { }`
+  region.
+
+### Namespaces and sandboxes
+
+- **Named namespaces:** pointers are `[name:]path` — `source:` / `src:` / `s:` / `_:`,
+  `dest:` / `d:` / `@:`, `args:` / `a:` / `&:`, `temp:` / `t:` / `!:`. Hosts add their own
+  (`builder.add_namespace("secrets", …)`, `apply(namespaces={…})`), scripts create temporary ones
+  (`namespace cache = {}`). Built-in and custom namespaces share one implementation
+  (`writable`, `scope="run" | "context" | "frame"`, `copy_in`, read / write hooks).
+- **Sandboxes:** `$sandbox` / `sandbox(…) { }` restricts a region of a spec by kind — `read`,
+  `write`, `ops`, `constructs`, `functions`, `templates`, `namespaces` — with allow or deny lists,
+  paths and groups. Plugins can register their own restriction kinds. Functions run with the
+  caller's restrictions.
+- Sandbox denials, limit violations and namespace errors (`j_perm.FATAL_ERRORS`) are never
+  swallowed: not by `${…}` defaults, `ignore_missing`, `try`/`except` or `on_failure`.
+
+### Functions
+
+- `on_failure` is the function's own `except`: it runs in the function's frame (same `context`),
+  sees `&:/_error_message` and `&:/_error_type`, and `return` inside it gives the result.
+- A call used as a statement (`f()`) is a procedure call: the returned value is discarded. With
+  the default `context: "copy"` the function's changes are applied only if it finishes without an
+  error; `"shared"` writes in place; `"new"` leaves the caller's document alone.
+- The recursion limit counts calls made from expressions too; when Python's own stack runs out
+  first, a `LimitRecursionError` is raised.
+
+### Operations and constructs
+
+- Core operations reject unknown keys (`set: unknown key 'bogus'`), at apply and compile time.
+- `set` with `create: false` fails when the parent is missing; strict `delete` of a missing path
+  raises `PathNotFoundError`; `exec` does not pre-process inline `actions`.
+- `$unique` / `distinct` compare dicts and lists by value; `$slice` accepts strings.
+- Constructs that take an options dict reject unknown options and bare values of the wrong shape.
+
+### Extending
+
+- Text-syntax functions are a table per engine: `add_text_function(...)` / `remove_text_function(...)`;
+  the core registers its own (`len`, `sort`, …) the same way, and every caster — a plugin's too — is
+  callable as `name(x)`. A registered name wins over a user function of that name.
+- `add_template_prefix(..., quotes=…)`: the quote characters of a template language. A prefix that
+  starts a namespace or caster name is rejected at `build()`.
+
+### Limits and safety
+
+- `Limits` is grouped by owner: `run` (`max_operations`, `max_function_recursion_depth`,
+  `value_max_depth`) and `ops` (every limit of an operation or construct):
+  `Limits(run={"max_operations": 50_000}, ops={"regex_timeout": 1.0})`, `limits.ops.regex_timeout`.
+  Plugins declare their own groups (`LimitGroup` / `LimitField` with default and strict values,
+  `builder.add_limit_group(...)` or the `j_perm.limit_groups` entry point). Unknown groups and
+  fields are rejected at `build()`.
+- Closed limit bypasses: list doubling with `$add` / `$mul`, `$pow` (checked before computing),
+  `$str_replace` with an empty `old`, `$regex_replace` result length, `$regex_findall` match
+  count, template length, list padding by index, YAML alias bombs.
+- One operation counter per run, shared by copies of the context and function calls.
+
+### Async and performance
+
+- Performance (numbers on the Benchmarks wiki page):
+  - loops, branches and blocks no longer deep-copy the document on every step; `if` / `foreach` /
+    `while` keep a rollback snapshot only inside `try` / `on_failure`, where it can be observed
+    (this removed quadratic behaviour in loops that append to `dest`);
+  - values without a `$` skip the value pipeline, and expand mode stops re-evaluating data that
+    cannot contain spec, so the default mode is about as fast as `data="literal"`;
+  - uncompiled text specs are parsed once and cached;
+  - handler lookup no longer sorts on every step.
+- An async-only handler on a sync engine raises a `TypeError` that points to `build_async()`.
+
+### Errors and logging
+
+- Errors carry the language call stack (`exc.j_perm_stack` and a traceback note) and are logged at
+  `DEBUG`, not `ERROR` — the caller decides what to log.
+- An exception hierarchy: `JPermError`, `PathNotFoundError`, `UnknownStepError`,
+  `LimitExceededError` (`LimitValueError`, `LimitRuntimeError`, `LimitRecursionError`,
+  `LimitTimeoutError`), `NamespaceError`, `AccessDeniedError`, `TextSyntaxError`;
+  `FATAL_ERRORS` groups the ones that are never caught by the language. Limit errors are a
+  branch of their own: 1.x raised `ValueError` / `RuntimeError` / `RecursionError` /
+  `TimeoutError` for limits, 2.0 raises `LimitExceededError` subclasses that are none of those.
+
+### Plugins
+
+- **j-perm-sql:** installs through `EngineBuilder().use(SqlPlugin(executor))`
+  (`install_sql` / `install_sql_write` were removed); pointers in SQL
+  text accept named namespaces; `in ($(/ids))` expands a list to one placeholder per item.
+- **j-perm-jmespath 1.0.0:** new package; queries see every namespace (`source`, `dest`,
+  `secrets`, …) and obey sandboxes.
