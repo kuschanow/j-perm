@@ -197,18 +197,18 @@ class TestRawValueSignal:
         sig = RawValueSignal()
         assert sig.value is None
 
-    def test_handle_updates_ctx_dest(self):
-        """handle() sets ctx.dest to signal's value before re-raising."""
+    def test_handle_updates_ctx_value(self):
+        """handle() sets ctx.value to signal's value before re-raising."""
         sig = RawValueSignal("raw!")
 
         class _FakeCtx:
-            dest = None
+            value = None
 
         ctx = _FakeCtx()
         with pytest.raises(RawValueSignal):
             sig.handle(ctx)
 
-        assert ctx.dest == "raw!"
+        assert ctx.value == "raw!"
 
     def test_handle_reraises_same_signal(self):
         """handle() re-raises the same signal instance."""

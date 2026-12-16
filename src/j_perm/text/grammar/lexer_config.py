@@ -5,59 +5,30 @@ This module is the *source* of the lexer grammar.  It is consumed only by
 generate the standalone lexer in ``j_perm/text/_generated/lexer.py``).  The
 runtime never imports this module or ``langforge`` — it uses the generated code.
 
-Indentation handling
----------------------
-Newlines emit ``NEWLINE`` plus Python-style ``INDENT`` / ``DEDENT`` driven by a
-``meta.indent_stack`` (seeded lazily to ``[0]``).  ``meta.paren_depth`` tracks
-open ``(`` / ``[`` / ``$(`` so newlines are suppressed inside them (implicit line
-joining); ``{`` / ``}`` deliberately do *not* suppress, so brace blocks keep
-newline-separated statements while single-line dict literals carry no newline.
+Newline handling
+----------------
+A newline emits ``NEWLINE`` (a statement separator, interchangeable with
+``;``).  ``meta.paren_depth`` tracks open ``(`` / ``[`` / ``$(`` so newlines are
+suppressed inside them (implicit line joining).  Blocks are always ``{ ... }``;
+indentation is insignificant.
 """
 
 LEXER_CONFIG = {
     "pattern_defs": {
-        "WS": "[ \\t]",
+        "WS": "[ \\t\\r]",
         "DIGIT": "[0-9]",
         "ALPHA": "[a-zA-Z_]",
         "IDENT": "%{ALPHA}(?:%{ALPHA}|%{DIGIT})*",
     },
     "states": {
         "root": {
-            "on_eof": {"emit": ["NEWLINE"]},
             "rules": [
-                # newline + indentation; suppressed inside ( [ $( via paren_depth
+                # newline: a statement separator; suppressed inside ( [ $(
+                # (implicit line joining) via paren_depth.  Blocks are always
+                # delimited by braces -- indentation carries no meaning.
                 {
-                    "pattern": "\\n(?P<ws>%{WS}*)",
-                    "emit": [
-                        # lazily initialise indent_stack to [0] at top level
-                        {
-                            "token": "INIT", "skip": True,
-                            "if": {"and": [
-                                {"meta.paren_depth": {"falsy": True}},
-                                {"meta.indent_stack": {"empty": True}},
-                            ]},
-                            "update_meta": {"indent_stack": {"push": 0}},
-                        },
-                        {"token": "NEWLINE", "if": {"meta.paren_depth": {"falsy": True}}},
-                        {
-                            "token": "DEDENT",
-                            "if": {"meta.paren_depth": {"falsy": True}},
-                            "repeat": {
-                                "while": {"meta.indent_stack": {"top_gt": {"capture_len": "ws"}}},
-                                "each": {"update_meta": {"indent_stack": {"pop": True}}},
-                            },
-                        },
-                        {
-                            "token": "INDENT",
-                            "if": {
-                                "and": [
-                                    {"meta.paren_depth": {"falsy": True}},
-                                    {"meta.indent_stack": {"top_lt": {"capture_len": "ws"}}},
-                                ]
-                            },
-                            "update_meta": {"indent_stack": {"push": {"capture_len": "ws"}}},
-                        },
-                    ],
+                    "pattern": "\\r?\\n",
+                    "emit": [{"token": "NEWLINE", "if": {"meta.paren_depth": {"falsy": True}}}],
                 },
                 {"pattern": "%{WS}+", "skip": True},
                 {"pattern": "#[^\\n]*", "skip": True},  # comment
@@ -68,9 +39,12 @@ LEXER_CONFIG = {
                 # $( read-pointer open (balances against ')')
                 {"exact": "$(", "emit": "DOLLAR_LPAREN", "update_meta": {"paren_depth": {"inc": 1}}},
 
-                # pointers: optional prefix, '/', then a letter/_ and path chars
-                {"pattern": "(?:[@&!_]:)?/%{ALPHA}[A-Za-z0-9_./~-]*", "emit": "POINTER"},
-                {"pattern": "(?:[@&!_]:)?/", "emit": "POINTER"},
+                # pointers: optional namespace prefix (``dest:``, ``secrets:``,
+                # ``@:`` ...), '/', then a letter/_ and path chars.  ``name:/``
+                # with no space is always a pointer (write ``f(by: /x)`` with a
+                # space for a named argument).
+                {"pattern": "(?:(?:%{IDENT}|[@&!_]):)?/%{ALPHA}[A-Za-z0-9_./~-]*", "emit": "POINTER"},
+                {"pattern": "(?:(?:%{IDENT}|[@&!_]):)?/", "emit": "POINTER"},
 
                 # numbers
                 {"pattern": "%{DIGIT}+\\.%{DIGIT}+", "emit": "FLOAT"},
@@ -94,7 +68,7 @@ LEXER_CONFIG = {
                     "foreach", "in", "while", "do", "if", "elif", "else",
                     "try", "except", "finally", "def", "return", "raise",
                     "break", "continue", "exit", "exec", "and", "or", "not", "exists",
-                    "true", "false", "null", "del", "assert", "op", "raw",
+                    "true", "false", "null", "del", "assert", "raw",
                     "serialize", "deserialize", "encode", "decode", "hash",
                 ], "emit": "KW"},
 

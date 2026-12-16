@@ -20,6 +20,7 @@ from j_perm import (
 )
 from j_perm.core import _repr_step, _format_lang_stack
 from j_perm.processors.pointer_processor import PointerProcessor
+from j_perm.errors import LimitRecursionError, LimitRuntimeError, LimitTimeoutError, LimitValueError  # noqa: F401
 
 
 class TestExecutionContext:
@@ -1069,8 +1070,8 @@ class TestEngineExtended:
             """Always returns a different value to prevent stabilization."""
 
             def execute(self, step, ctx):
-                if isinstance(ctx.dest, int):
-                    return ctx.dest + 1
+                if isinstance(ctx.value, int):
+                    return ctx.value + 1
                 return 0
 
         value_registry = ActionTypeRegistry()
@@ -1096,7 +1097,7 @@ class TestEngineExtended:
         )
 
         ctx = ExecutionContext(source={}, dest={}, engine=engine)
-        with pytest.raises(RecursionError):
+        with pytest.raises(LimitRecursionError):
             engine.process_value(0, ctx)
 
     def test_run_pipeline_debug_logging(self):
@@ -1187,7 +1188,7 @@ class TestEngineExtended:
                 counter[0] += 1
                 if counter[0] == 1:
                     return "transformed"
-                return ctx.dest
+                return ctx.value
 
         value_registry = ActionTypeRegistry()
         value_registry.register(

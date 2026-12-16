@@ -29,11 +29,13 @@ class TestTemplMatcher:
         assert matcher.matches("/path") is False
 
     def test_rejects_escaped_placeholders(self):
-        """TemplMatcher rejects escaped $${...}."""
+        """TemplMatcher also takes escape-only strings (literal mode unescapes
+        them inline; in expand mode the handler leaves them unchanged)."""
         matcher = TemplMatcher()
 
-        assert matcher.matches("$${escaped}") is False
-        assert matcher.matches("$$not a placeholder") is False
+        assert matcher.matches("$${escaped}") is True
+        assert matcher.matches("$$not a placeholder") is True
+        assert matcher.matches("$ plain") is False
 
     def test_rejects_non_strings(self):
         """TemplMatcher rejects non-string values."""
@@ -239,11 +241,25 @@ class TestTemplateHandlerEdgeCases:
         # its closing } triggers depth-- (218), then outer } terminates the outer expression
         result = engine.apply(
             {"/result": "prefix ${foo${/sep}bar} suffix"},
-            source={"sep": "_"},
+            source={"sep": "_", "foo_bar": "FB"},
             dest={},
         )
 
-        assert result["result"] == "prefix foo_bar suffix"
+        # the inner placeholder builds the pointer /foo_bar, which is then read
+        assert result["result"] == "prefix FB suffix"
+
+    @pytest.mark.parametrize("tmpl, expected", [
+        ("${/user/${/key}}", "Ann"),
+        ("x ${/user/${/key}} y", "x Ann y"),
+        ("${int:/l/${/i}}", 10),
+        ("${${/ns}:/q}", 5),
+        ("${int:${/i}}", 0),               # whole-placeholder nesting: its value
+        ("${/user/${/missing}}", None),
+    ])
+    def test_nested_placeholders_compose_a_pointer(self, tmpl, expected):
+        engine = build_default_engine()
+        src = {"user": {"name": "Ann"}, "key": "name", "ns": "dest", "i": "0", "l": [10]}
+        assert engine.apply({"/r": tmpl}, source=src, dest={"q": 5})["r"] == expected
 
 
 class TestTemplateUnescapeEdgeCases:
@@ -256,3 +272,82 @@ class TestTemplateUnescapeEdgeCases:
         result = template_unescape(("$$hello", "$$world"))
         assert result == ("$hello", "$world")
         assert isinstance(result, tuple)
+
+
+def test_jmespath_template_without_plugin_is_an_error():
+    with pytest.raises(ValueError, match="j-perm-jmespath"):
+        build_default_engine().apply({"/r": "${? items[0]}"}, source={}, dest={})
+
+
+class TestExpressionLookingPointers:
+    @pytest.mark.parametrize("tmpl", ["${/r/age >= 18}", "${&:/x + 1}", "${/a and /b}",
+                                      "${/v ?? 0}"])
+    def test_missing_pointer_that_looks_like_an_expression(self, tmpl):
+        from j_perm import build_default_engine
+        with pytest.raises(ValueError, match=r"looks like an expression: write \$\{= \.\.\.\}"):
+            build_default_engine().apply([{"/x": 1}, {"/a": tmpl}], source={"r": {}}, dest={})
+
+    def test_existing_key_with_operators_still_reads(self):
+        from j_perm import build_default_engine
+        out = build_default_engine().apply({"/a": "${/a >= b}"}, source={"a >= b": 5}, dest={})
+        assert out == {"a": 5}
+
+    def test_plain_missing_pointer_is_still_none(self):
+        from j_perm import build_default_engine
+        out = build_default_engine().apply({"/a": "${/no such}"}, source={}, dest={})
+        assert out == {"a": None}
+
+
+class TestLanguageBodiesBalanceBraces:
+    def test_text_expression_with_a_dict(self):
+        from j_perm import build_default_engine
+        out = build_default_engine().apply({"/a": "${= {\"k\": $(/x)}}"}, source={"x": 1}, dest={})
+        assert out == {"a": {"k": 1}}
+
+    @pytest.mark.parametrize("tmpl, expected", [
+        ("${@ {a: x}}", "{a: x}"),
+        ("<${@ '}' }>", "<'}'>"),
+        ("${@ `}`}", "`}`"),
+        ('${@ "}"}', '"}"'),
+        ("${@ ${/v}}", "7"),
+        ("${@@ x}", "long:x"),        # the longest prefix wins
+    ])
+    def test_plugin_prefix_bodies(self, tmpl, expected):
+        from j_perm import EngineBuilder
+        eng = (EngineBuilder()
+               .add_template_prefix("%", lambda body, ctx: body)
+               .add_template_prefix("%%", lambda body, ctx: "long:" + body)
+               .build())
+        out = eng.apply({"/a": tmpl.replace("@", "%")}, source={"v": 7}, dest={})
+        assert out == {"a": expected}
+
+    def test_unclosed_language_body_is_literal(self):
+        from j_perm import EngineBuilder
+        eng = EngineBuilder().add_template_prefix("%", lambda body, ctx: body).build()
+        assert eng.apply({"/a": "${% {x}"}, source={}, dest={}) == {"a": "${% {x}"}
+
+
+class TestPlaceholdersCopyContainers:
+    """A whole-value placeholder gives a copy, never the live data it read."""
+
+    @pytest.mark.parametrize("data", ["expand", "literal"])
+    @pytest.mark.parametrize("spec, expected", [
+        ([{"/b": {"k": 1}}, {"/a": "${@:/b}"}, {"/a/x": 1}],
+         {"b": {"k": 1}, "a": {"k": 1, "x": 1}}),
+        ([{"/b": [1]}, {"/a": "${@:/b}"}, {"/a/-": 2}],
+         {"b": [1], "a": [1, 2]}),
+        ([{"/b": {"k": 1}}, {"/a": "${@:/}"}, {"/a/x": 1}],
+         {"b": {"k": 1}, "a": {"b": {"k": 1}, "x": 1}}),
+        ([{"/b": {"k": 1}}, {"/a": "${int:${@:/b/k}}"}],
+         {"b": {"k": 1}, "a": 1}),
+    ])
+    def test_no_aliasing(self, data, spec, expected):
+        from j_perm import EngineBuilder
+        assert EngineBuilder(data=data).build().apply(spec, source={}, dest={}) == expected
+
+    def test_plugin_prefix_result_is_copied(self):
+        from j_perm import EngineBuilder
+        shared = {"k": 1}
+        eng = EngineBuilder().add_template_prefix("%", lambda body, ctx: shared).build()
+        out = eng.apply([{"/a": "${% x}"}, {"/a/x": 1}], source={}, dest={})
+        assert out == {"a": {"k": 1, "x": 1}} and shared == {"k": 1}

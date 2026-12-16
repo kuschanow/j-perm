@@ -20,7 +20,8 @@ mean explicitly:
 from __future__ import annotations
 
 import copy
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 
 def deep_update(dst: Any, src: Mapping[Any, Any]) -> None:

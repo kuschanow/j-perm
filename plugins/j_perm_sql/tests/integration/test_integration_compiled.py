@@ -5,15 +5,14 @@ so their ``query`` subtree is compiled against the isolated SQL pipeline and the
 whole tree is rendered through the compiled path (with per-node memoisation).
 """
 import pytest
-from j_perm import build_default_engine
+from j_perm import EngineBuilder, build_default_engine
 
-from j_perm_sql import install_sql, install_sql_write
+from j_perm_sql import SqlPlugin, SqlWritePlugin
 
 
 def _engine(**kw):
-    engine = build_default_engine()
     calls = []
-    install_sql(engine, lambda sql, params: calls.append((sql, params)) or [{"ok": True}], **kw)
+    engine = EngineBuilder().use(SqlPlugin(lambda sql, params: calls.append((sql, params)) or [{"ok": True}], **kw)).build()
     return engine, calls
 
 
@@ -79,9 +78,8 @@ class TestCompiledSelect:
 
 class TestCompiledWrite:
     def test_compiled_insert(self):
-        engine = build_default_engine()
         calls = []
-        install_sql_write(engine, lambda sql, params: calls.append((sql, params)) or {"rowcount": 1})
+        engine = EngineBuilder().use(SqlWritePlugin(lambda sql, params: calls.append((sql, params)) or {"rowcount": 1})).build()
         query = {"$insert": {"into": "users", "columns": ["name"],
                              "values": [[{"$val": "Ann"}]]}}
         compiled = engine.compile([{"op": "sql_write", "to": "/r", "query": query}])
@@ -95,14 +93,13 @@ class TestCompiledWrite:
 class TestCompiledAsync:
     @pytest.mark.asyncio
     async def test_async_compiled(self):
-        engine = build_default_engine()
         calls = []
 
         async def executor(sql, params):
             calls.append((sql, params))
             return [{"n": 1}]
 
-        install_sql(engine, executor, paramstyle="format")
+        engine = EngineBuilder().use(SqlPlugin(executor, paramstyle="format")).build()
         compiled = engine.compile([{"op": "sql", "to": "/rows", "query": {"$select": {
             "from": {"table": "t"},
             "where": {"$eq": [{"$col": "id"}, {"$val": 7}]},

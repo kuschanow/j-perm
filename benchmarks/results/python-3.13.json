@@ -1,0 +1,1574 @@
+{
+  "machine": {
+    "cpu": "AMD Ryzen 7 7700 8-Core Processor",
+    "logical_cpus": 16,
+    "os": "Linux-7.3.8-arch1-1-x86_64-with-glibc2.44",
+    "python": "CPython 3.13.15",
+    "libraries": {
+      "jmespath": "1.1.0",
+      "glom": "25.12.0",
+      "jq": "1.13.0",
+      "jsonata-python": "0.7.2",
+      "json-logic-qubit": "0.9.1",
+      "regex": "2026.12.10",
+      "matplotlib": "3.11.2",
+      "j-perm": "2.0.0"
+    },
+    "j_perm_source": {
+      "git_head": "a78d9e3",
+      "import_root": "repository working tree",
+      "working_tree_dirty": true,
+      "source_sha256": "081fd88cf1b0067d",
+      "j_perm_file": "/home/roman/Documents/Projects/j-perm/src/j_perm/__init__.py"
+    },
+    "date": "2026-12-16T19:37:08"
+  },
+  "method": {
+    "batch_s": 0.1,
+    "max_repeats": 7,
+    "statistic": "median per-call wall time (time.perf_counter via timeit, GC off inside a batch)"
+  },
+  "scenarios": {
+    "projection": {
+      "title": "Projection / rename",
+      "sizes": [
+        10,
+        1000
+      ],
+      "skipped": {
+        "json-logic": "rules language: no object construction (can only return values/lists of values)"
+      },
+      "notes": {},
+      "results": [
+        {
+          "median_s": 2.1442993842450172e-06,
+          "min_s": 2.125059584481949e-06,
+          "max_s": 2.20503867452859e-06,
+          "number": 22573,
+          "repeats": 7,
+          "tool": "python",
+          "n": 10,
+          "setup_s": 1.160000465461053e-06,
+          "per_record_s": 2.1442993842450171e-07
+        },
+        {
+          "median_s": 4.8325892331073326e-05,
+          "min_s": 4.809383965833823e-05,
+          "max_s": 4.9203884586587976e-05,
+          "number": 1291,
+          "repeats": 7,
+          "tool": "jmespath",
+          "n": 10,
+          "setup_s": 9.793000026547816e-05,
+          "per_record_s": 4.832589233107333e-06
+        },
+        {
+          "median_s": 0.00048231692397815505,
+          "min_s": 0.00047568839181622025,
+          "max_s": 0.0004980264268942315,
+          "number": 171,
+          "repeats": 7,
+          "tool": "glom",
+          "n": 10,
+          "setup_s": 1.4800007193116471e-06,
+          "per_record_s": 4.823169239781551e-05
+        },
+        {
+          "median_s": 0.00018784732588238793,
+          "min_s": 0.00018386362300455434,
+          "max_s": 0.00019383255271597196,
+          "number": 313,
+          "repeats": 7,
+          "tool": "jq",
+          "n": 10,
+          "setup_s": 0.0012564680000650696,
+          "per_record_s": 1.8784732588238792e-05
+        },
+        {
+          "median_s": 0.0006332285658798411,
+          "min_s": 0.0006321749224862429,
+          "max_s": 0.0006509642713184761,
+          "number": 129,
+          "repeats": 7,
+          "tool": "jsonata",
+          "n": 10,
+          "setup_s": 0.0006623990011576097,
+          "per_record_s": 6.332285658798411e-05
+        },
+        {
+          "median_s": 0.0008316513048623343,
+          "min_s": 0.0008056112317096516,
+          "max_s": 0.0008792495243874216,
+          "number": 82,
+          "repeats": 7,
+          "tool": "j-perm",
+          "n": 10,
+          "setup_s": 1.209999027196318e-06,
+          "per_record_s": 8.316513048623343e-05
+        },
+        {
+          "median_s": 0.0007608631440697058,
+          "min_s": 0.0007511567288112651,
+          "max_s": 0.0007698580508477496,
+          "number": 118,
+          "repeats": 7,
+          "tool": "j-perm compiled",
+          "n": 10,
+          "setup_s": 7.528999958594795e-05,
+          "per_record_s": 7.608631440697058e-05
+        },
+        {
+          "median_s": 0.0008163727927879065,
+          "min_s": 0.0007994414684674724,
+          "max_s": 0.0008417920270329813,
+          "number": 111,
+          "repeats": 7,
+          "tool": "j-perm text",
+          "n": 10,
+          "setup_s": 1.2700002116616815e-06,
+          "per_record_s": 8.163727927879065e-05
+        },
+        {
+          "median_s": 0.0007583579741267072,
+          "min_s": 0.000748958499994403,
+          "max_s": 0.0007659613189577518,
+          "number": 116,
+          "repeats": 7,
+          "tool": "j-perm text compiled",
+          "n": 10,
+          "setup_s": 0.00492616199881013,
+          "per_record_s": 7.583579741267072e-05
+        },
+        {
+          "median_s": 0.00077438328068973,
+          "min_s": 0.0007493999035017495,
+          "max_s": 0.0008162457543859777,
+          "number": 114,
+          "repeats": 7,
+          "tool": "j-perm literal compiled",
+          "n": 10,
+          "setup_s": 2.8110000130254775e-05,
+          "per_record_s": 7.7438328068973e-05
+        },
+        {
+          "median_s": 0.0008774592298877174,
+          "min_s": 0.0008638315632050836,
+          "max_s": 0.0009426939540253965,
+          "number": 87,
+          "repeats": 7,
+          "tool": "j-perm sandbox compiled",
+          "n": 10,
+          "setup_s": 2.0660001609940082e-05,
+          "per_record_s": 8.774592298877174e-05
+        },
+        {
+          "median_s": 0.0007826165000005858,
+          "min_s": 0.0007726020300106029,
+          "max_s": 0.0008139674399899377,
+          "number": 100,
+          "repeats": 7,
+          "tool": "j-perm $map compiled",
+          "n": 10,
+          "setup_s": 1.3290000424603932e-05,
+          "per_record_s": 7.826165000005858e-05
+        },
+        {
+          "median_s": 0.0001944046205521898,
+          "min_s": 0.00018787901580983427,
+          "max_s": 0.00019728117391071143,
+          "number": 253,
+          "repeats": 7,
+          "tool": "j-perm + jmespath plugin",
+          "n": 10,
+          "setup_s": 1.5490000805584714e-05,
+          "per_record_s": 1.944046205521898e-05
+        },
+        {
+          "median_s": 0.0002691815582700774,
+          "min_s": 0.00026719440921651593,
+          "max_s": 0.0002727927181586673,
+          "number": 369,
+          "repeats": 7,
+          "tool": "python",
+          "n": 1000,
+          "setup_s": 1.160000465461053e-06,
+          "per_record_s": 2.6918155827007743e-07
+        },
+        {
+          "median_s": 0.004563437190448721,
+          "min_s": 0.0045510681427999985,
+          "max_s": 0.004587167619060243,
+          "number": 21,
+          "repeats": 7,
+          "tool": "jmespath",
+          "n": 1000,
+          "setup_s": 9.793000026547816e-05,
+          "per_record_s": 4.5634371904487214e-06
+        },
+        {
+          "median_s": 0.04741756149996945,
+          "min_s": 0.04686601699995663,
+          "max_s": 0.04962899299971468,
+          "number": 2,
+          "repeats": 7,
+          "tool": "glom",
+          "n": 1000,
+          "setup_s": 1.4800007193116471e-06,
+          "per_record_s": 4.741756149996945e-05
+        },
+        {
+          "median_s": 0.01931139299995266,
+          "min_s": 0.018854183750136144,
+          "max_s": 0.01952500025026893,
+          "number": 4,
+          "repeats": 7,
+          "tool": "jq",
+          "n": 1000,
+          "setup_s": 0.0012564680000650696,
+          "per_record_s": 1.9311392999952658e-05
+        },
+        {
+          "median_s": 0.061932478000017,
+          "min_s": 0.06176692799999728,
+          "max_s": 0.0641193329993257,
+          "number": 1,
+          "repeats": 5,
+          "tool": "jsonata",
+          "n": 1000,
+          "setup_s": 0.0006623990011576097,
+          "per_record_s": 6.1932478000017e-05
+        },
+        {
+          "median_s": 0.07861555999988923,
+          "min_s": 0.07817826000064088,
+          "max_s": 0.0795086789985362,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm",
+          "n": 1000,
+          "setup_s": 1.209999027196318e-06,
+          "per_record_s": 7.861555999988923e-05
+        },
+        {
+          "median_s": 0.07326146900049935,
+          "min_s": 0.07289846900130215,
+          "max_s": 0.07444021700030135,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm compiled",
+          "n": 1000,
+          "setup_s": 7.528999958594795e-05,
+          "per_record_s": 7.326146900049934e-05
+        },
+        {
+          "median_s": 0.07832237999900826,
+          "min_s": 0.0763068039996142,
+          "max_s": 0.07906368899966765,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm text",
+          "n": 1000,
+          "setup_s": 1.2700002116616815e-06,
+          "per_record_s": 7.832237999900827e-05
+        },
+        {
+          "median_s": 0.07352545799949439,
+          "min_s": 0.07350546799898439,
+          "max_s": 0.07384478799940553,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm text compiled",
+          "n": 1000,
+          "setup_s": 0.00492616199881013,
+          "per_record_s": 7.35254579994944e-05
+        },
+        {
+          "median_s": 0.07300223900165292,
+          "min_s": 0.0727600190002704,
+          "max_s": 0.07456179700056964,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm literal compiled",
+          "n": 1000,
+          "setup_s": 2.8110000130254775e-05,
+          "per_record_s": 7.300223900165293e-05
+        },
+        {
+          "median_s": 0.08258677300000272,
+          "min_s": 0.0825194230001216,
+          "max_s": 0.08567655800106877,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm sandbox compiled",
+          "n": 1000,
+          "setup_s": 2.0660001609940082e-05,
+          "per_record_s": 8.258677300000272e-05
+        },
+        {
+          "median_s": 0.07422664700061432,
+          "min_s": 0.0740971070008527,
+          "max_s": 0.07576152499859745,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm $map compiled",
+          "n": 1000,
+          "setup_s": 1.3290000424603932e-05,
+          "per_record_s": 7.422664700061432e-05
+        },
+        {
+          "median_s": 0.015167831499942016,
+          "min_s": 0.015123611500105957,
+          "max_s": 0.015226662999945498,
+          "number": 6,
+          "repeats": 7,
+          "tool": "j-perm + jmespath plugin",
+          "n": 1000,
+          "setup_s": 1.5490000805584714e-05,
+          "per_record_s": 1.5167831499942016e-05
+        }
+      ]
+    },
+    "filter_map": {
+      "title": "Filter + map",
+      "sizes": [
+        10,
+        1000
+      ],
+      "skipped": {
+        "jmespath": "no arithmetic (the derived field price*qty needs a custom function)"
+      },
+      "notes": {
+        "json-logic": "the rule and the derived value are JSON Logic; iteration and object construction are a Python list comprehension",
+        "glom": "glom specs embed Python lambdas for the condition and the arithmetic"
+      },
+      "results": [
+        {
+          "median_s": 9.861899481273575e-07,
+          "min_s": 9.847342422054732e-07,
+          "max_s": 1.0017955710700304e-06,
+          "number": 1174,
+          "repeats": 7,
+          "tool": "python",
+          "n": 10,
+          "setup_s": 2.429998858133331e-06,
+          "per_record_s": 9.861899481273575e-08
+        },
+        {
+          "median_s": 0.00012794333266733104,
+          "min_s": 0.0001233683804790902,
+          "max_s": 0.00012887508565759652,
+          "number": 502,
+          "repeats": 7,
+          "tool": "glom",
+          "n": 10,
+          "setup_s": 1.2900000001536682e-06,
+          "per_record_s": 1.2794333266733103e-05
+        },
+        {
+          "median_s": 0.00013992038710116064,
+          "min_s": 0.00013911028225911356,
+          "max_s": 0.0001456062634417165,
+          "number": 372,
+          "repeats": 7,
+          "tool": "jq",
+          "n": 10,
+          "setup_s": 0.0012202079997223336,
+          "per_record_s": 1.3992038710116065e-05
+        },
+        {
+          "median_s": 0.00041033514285767784,
+          "min_s": 0.0004098474179892234,
+          "max_s": 0.0004160220634932759,
+          "number": 189,
+          "repeats": 7,
+          "tool": "jsonata",
+          "n": 10,
+          "setup_s": 0.00027930900068895426,
+          "per_record_s": 4.1033514285767786e-05
+        },
+        {
+          "median_s": 5.1192917008162025e-05,
+          "min_s": 5.11675481556133e-05,
+          "max_s": 5.1422517417375306e-05,
+          "number": 976,
+          "repeats": 7,
+          "tool": "json-logic",
+          "n": 10,
+          "setup_s": 1.070000507752411e-06,
+          "per_record_s": 5.119291700816203e-06
+        },
+        {
+          "median_s": 0.0005968743416663832,
+          "min_s": 0.0005928399333242851,
+          "max_s": 0.0006007778416612079,
+          "number": 120,
+          "repeats": 7,
+          "tool": "j-perm",
+          "n": 10,
+          "setup_s": 1.0900002962443978e-06,
+          "per_record_s": 5.9687434166638317e-05
+        },
+        {
+          "median_s": 0.0005266894375040466,
+          "min_s": 0.000522600193744438,
+          "max_s": 0.0005301707437524783,
+          "number": 160,
+          "repeats": 7,
+          "tool": "j-perm compiled",
+          "n": 10,
+          "setup_s": 5.5559999964316376e-05,
+          "per_record_s": 5.266894375040465e-05
+        },
+        {
+          "median_s": 0.0006015403308832474,
+          "min_s": 0.0005982454779447889,
+          "max_s": 0.0006063920808869358,
+          "number": 136,
+          "repeats": 7,
+          "tool": "j-perm text",
+          "n": 10,
+          "setup_s": 1.0099993232870474e-06,
+          "per_record_s": 6.015403308832474e-05
+        },
+        {
+          "median_s": 0.0005292513836499189,
+          "min_s": 0.0005272778679276107,
+          "max_s": 0.0005307303773583925,
+          "number": 159,
+          "repeats": 7,
+          "tool": "j-perm text compiled",
+          "n": 10,
+          "setup_s": 0.003251325000746874,
+          "per_record_s": 5.2925138364991894e-05
+        },
+        {
+          "median_s": 0.0005246884303820088,
+          "min_s": 0.0005205727468393566,
+          "max_s": 0.0005273040632910354,
+          "number": 158,
+          "repeats": 7,
+          "tool": "j-perm literal compiled",
+          "n": 10,
+          "setup_s": 3.3349999284837395e-05,
+          "per_record_s": 5.246884303820088e-05
+        },
+        {
+          "median_s": 0.0005863695250051629,
+          "min_s": 0.0005831192833284149,
+          "max_s": 0.0006086459833416787,
+          "number": 120,
+          "repeats": 7,
+          "tool": "j-perm async compiled",
+          "n": 10,
+          "setup_s": 4.493000051297713e-05,
+          "per_record_s": 5.863695250051629e-05
+        },
+        {
+          "median_s": 0.0005593027229691428,
+          "min_s": 0.0005564413716185938,
+          "max_s": 0.0006191768108102544,
+          "number": 148,
+          "repeats": 7,
+          "tool": "j-perm filter/map compiled",
+          "n": 10,
+          "setup_s": 0.0035318040008860407,
+          "per_record_s": 5.593027229691428e-05
+        },
+        {
+          "median_s": 0.0005563135640934492,
+          "min_s": 0.0005552538846131938,
+          "max_s": 0.0005644519487176671,
+          "number": 156,
+          "repeats": 7,
+          "tool": "j-perm filter/map literal compiled",
+          "n": 10,
+          "setup_s": 3.744000059668906e-05,
+          "per_record_s": 5.563135640934492e-05
+        },
+        {
+          "median_s": 8.820888537617864e-05,
+          "min_s": 8.801671146256886e-05,
+          "max_s": 8.854611758888423e-05,
+          "number": 1012,
+          "repeats": 7,
+          "tool": "python",
+          "n": 1000,
+          "setup_s": 2.429998858133331e-06,
+          "per_record_s": 8.820888537617865e-08
+        },
+        {
+          "median_s": 0.009061422000013409,
+          "min_s": 0.00882925530004286,
+          "max_s": 0.009231003700006114,
+          "number": 10,
+          "repeats": 7,
+          "tool": "glom",
+          "n": 1000,
+          "setup_s": 1.2900000001536682e-06,
+          "per_record_s": 9.06142200001341e-06
+        },
+        {
+          "median_s": 0.012755690142772178,
+          "min_s": 0.012659041857269975,
+          "max_s": 0.013045999857110604,
+          "number": 7,
+          "repeats": 7,
+          "tool": "jq",
+          "n": 1000,
+          "setup_s": 0.0012202079997223336,
+          "per_record_s": 1.2755690142772179e-05
+        },
+        {
+          "median_s": 0.034241833499436325,
+          "min_s": 0.034125232999940636,
+          "max_s": 0.03448589799972979,
+          "number": 2,
+          "repeats": 7,
+          "tool": "jsonata",
+          "n": 1000,
+          "setup_s": 0.00027930900068895426,
+          "per_record_s": 3.4241833499436326e-05
+        },
+        {
+          "median_s": 0.0042334597727114506,
+          "min_s": 0.004198618500016561,
+          "max_s": 0.004281060636375597,
+          "number": 22,
+          "repeats": 7,
+          "tool": "json-logic",
+          "n": 1000,
+          "setup_s": 1.070000507752411e-06,
+          "per_record_s": 4.2334597727114505e-06
+        },
+        {
+          "median_s": 0.04770989600001485,
+          "min_s": 0.04697946200030856,
+          "max_s": 0.04833697449976171,
+          "number": 2,
+          "repeats": 7,
+          "tool": "j-perm",
+          "n": 1000,
+          "setup_s": 1.0900002962443978e-06,
+          "per_record_s": 4.770989600001485e-05
+        },
+        {
+          "median_s": 0.04227125499983231,
+          "min_s": 0.042102895499738224,
+          "max_s": 0.042394634499942185,
+          "number": 2,
+          "repeats": 7,
+          "tool": "j-perm compiled",
+          "n": 1000,
+          "setup_s": 5.5559999964316376e-05,
+          "per_record_s": 4.227125499983231e-05
+        },
+        {
+          "median_s": 0.04725124149990734,
+          "min_s": 0.0467869325002539,
+          "max_s": 0.04768084599982103,
+          "number": 2,
+          "repeats": 7,
+          "tool": "j-perm text",
+          "n": 1000,
+          "setup_s": 1.0099993232870474e-06,
+          "per_record_s": 4.725124149990734e-05
+        },
+        {
+          "median_s": 0.04212380549961381,
+          "min_s": 0.04174013549982192,
+          "max_s": 0.042523293999693124,
+          "number": 2,
+          "repeats": 7,
+          "tool": "j-perm text compiled",
+          "n": 1000,
+          "setup_s": 0.003251325000746874,
+          "per_record_s": 4.212380549961381e-05
+        },
+        {
+          "median_s": 0.04350244799934444,
+          "min_s": 0.04270945899952494,
+          "max_s": 0.04552649450033641,
+          "number": 2,
+          "repeats": 7,
+          "tool": "j-perm literal compiled",
+          "n": 1000,
+          "setup_s": 3.3349999284837395e-05,
+          "per_record_s": 4.350244799934444e-05
+        },
+        {
+          "median_s": 0.04509815500023251,
+          "min_s": 0.04477680050058552,
+          "max_s": 0.05005754150079156,
+          "number": 2,
+          "repeats": 7,
+          "tool": "j-perm async compiled",
+          "n": 1000,
+          "setup_s": 4.493000051297713e-05,
+          "per_record_s": 4.509815500023251e-05
+        },
+        {
+          "median_s": 0.04468193600041559,
+          "min_s": 0.04329560299993318,
+          "max_s": 0.04655028799970751,
+          "number": 2,
+          "repeats": 7,
+          "tool": "j-perm filter/map compiled",
+          "n": 1000,
+          "setup_s": 0.0035318040008860407,
+          "per_record_s": 4.468193600041559e-05
+        },
+        {
+          "median_s": 0.0433989080001993,
+          "min_s": 0.043043198499617574,
+          "max_s": 0.04451678599980369,
+          "number": 2,
+          "repeats": 7,
+          "tool": "j-perm filter/map literal compiled",
+          "n": 1000,
+          "setup_s": 3.744000059668906e-05,
+          "per_record_s": 4.33989080001993e-05
+        }
+      ]
+    },
+    "aggregation": {
+      "title": "Aggregation + group-by",
+      "sizes": [
+        10,
+        1000
+      ],
+      "skipped": {
+        "jmespath": "no group-by (count/sum/avg/max alone are expressible)",
+        "json-logic": "no group-by / object construction"
+      },
+      "notes": {
+        "glom": "avg and max are Python callables inside the glom spec; group-by uses glom.Group",
+        "j-perm + jmespath plugin": "count/sum/avg/max via ${? JMESPath}, group-by via foreach"
+      },
+      "results": [
+        {
+          "median_s": 1.6875644325211776e-06,
+          "min_s": 1.6737185867641339e-06,
+          "max_s": 1.7183914089462126e-06,
+          "number": 2491,
+          "repeats": 7,
+          "tool": "python",
+          "n": 10,
+          "setup_s": 2.5099998310906813e-06,
+          "per_record_s": 1.6875644325211777e-07
+        },
+        {
+          "median_s": 0.000330832220340512,
+          "min_s": 0.0003214360169428703,
+          "max_s": 0.00033896435592920416,
+          "number": 177,
+          "repeats": 7,
+          "tool": "glom",
+          "n": 10,
+          "setup_s": 1.5000005078036338e-06,
+          "per_record_s": 3.30832220340512e-05
+        },
+        {
+          "median_s": 0.000213629932260383,
+          "min_s": 0.00021047319677299745,
+          "max_s": 0.00021658093225391162,
+          "number": 310,
+          "repeats": 7,
+          "tool": "jq",
+          "n": 10,
+          "setup_s": 0.001424678001058055,
+          "per_record_s": 2.13629932260383e-05
+        },
+        {
+          "median_s": 0.00039797361235930896,
+          "min_s": 0.0003963506348319764,
+          "max_s": 0.00042086081460827575,
+          "number": 178,
+          "repeats": 7,
+          "tool": "jsonata",
+          "n": 10,
+          "setup_s": 0.00034711900116235483,
+          "per_record_s": 3.9797361235930896e-05
+        },
+        {
+          "median_s": 0.0011552280724625207,
+          "min_s": 0.0011502569275340859,
+          "max_s": 0.0011644754492632617,
+          "number": 69,
+          "repeats": 7,
+          "tool": "j-perm",
+          "n": 10,
+          "setup_s": 1.1800002539530396e-06,
+          "per_record_s": 0.00011552280724625207
+        },
+        {
+          "median_s": 0.0011321520897371767,
+          "min_s": 0.0011153649487217383,
+          "max_s": 0.0011399852948717382,
+          "number": 78,
+          "repeats": 7,
+          "tool": "j-perm compiled",
+          "n": 10,
+          "setup_s": 5.610000152955763e-05,
+          "per_record_s": 0.00011321520897371766
+        },
+        {
+          "median_s": 0.00117685694443834,
+          "min_s": 0.0011660075139035245,
+          "max_s": 0.001183041916672462,
+          "number": 72,
+          "repeats": 7,
+          "tool": "j-perm text",
+          "n": 10,
+          "setup_s": 9.799987310543656e-07,
+          "per_record_s": 0.000117685694443834
+        },
+        {
+          "median_s": 0.0011268926575386815,
+          "min_s": 0.0011118591233030637,
+          "max_s": 0.0011513146575502827,
+          "number": 73,
+          "repeats": 7,
+          "tool": "j-perm text compiled",
+          "n": 10,
+          "setup_s": 0.006783848999475595,
+          "per_record_s": 0.00011268926575386815
+        },
+        {
+          "median_s": 0.001116706620243487,
+          "min_s": 0.001106781202538456,
+          "max_s": 0.0011539754177186906,
+          "number": 79,
+          "repeats": 7,
+          "tool": "j-perm literal compiled",
+          "n": 10,
+          "setup_s": 4.173900015302934e-05,
+          "per_record_s": 0.0001116706620243487
+        },
+        {
+          "median_s": 0.0006098813965638391,
+          "min_s": 0.0005950282413699636,
+          "max_s": 0.0006423916896547498,
+          "number": 116,
+          "repeats": 7,
+          "tool": "j-perm + jmespath plugin",
+          "n": 10,
+          "setup_s": 3.9708998883725144e-05,
+          "per_record_s": 6.098813965638391e-05
+        },
+        {
+          "median_s": 0.00012510883617563012,
+          "min_s": 0.00012440494709823908,
+          "max_s": 0.0001254732389075649,
+          "number": 586,
+          "repeats": 7,
+          "tool": "python",
+          "n": 1000,
+          "setup_s": 2.5099998310906813e-06,
+          "per_record_s": 1.251088361756301e-07
+        },
+        {
+          "median_s": 0.026749615333756083,
+          "min_s": 0.026284296333566697,
+          "max_s": 0.027505307333437184,
+          "number": 3,
+          "repeats": 7,
+          "tool": "glom",
+          "n": 1000,
+          "setup_s": 1.5000005078036338e-06,
+          "per_record_s": 2.6749615333756084e-05
+        },
+        {
+          "median_s": 0.017641234000014567,
+          "min_s": 0.01686896683319598,
+          "max_s": 0.017832555500111386,
+          "number": 6,
+          "repeats": 7,
+          "tool": "jq",
+          "n": 1000,
+          "setup_s": 0.001424678001058055,
+          "per_record_s": 1.764123400001457e-05
+        },
+        {
+          "median_s": 0.029139414666739565,
+          "min_s": 0.028981145000216202,
+          "max_s": 0.02917880499990133,
+          "number": 3,
+          "repeats": 7,
+          "tool": "jsonata",
+          "n": 1000,
+          "setup_s": 0.00034711900116235483,
+          "per_record_s": 2.9139414666739564e-05
+        },
+        {
+          "median_s": 0.09872961600012786,
+          "min_s": 0.09847180700126046,
+          "max_s": 0.09899985599986394,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm",
+          "n": 1000,
+          "setup_s": 1.1800002539530396e-06,
+          "per_record_s": 9.872961600012786e-05
+        },
+        {
+          "median_s": 0.09650556999986293,
+          "min_s": 0.0961454300013429,
+          "max_s": 0.09679403900008765,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm compiled",
+          "n": 1000,
+          "setup_s": 5.610000152955763e-05,
+          "per_record_s": 9.650556999986293e-05
+        },
+        {
+          "median_s": 0.09878450600081123,
+          "min_s": 0.09848219599916774,
+          "max_s": 0.09883567500037316,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm text",
+          "n": 1000,
+          "setup_s": 9.799987310543656e-07,
+          "per_record_s": 9.878450600081123e-05
+        },
+        {
+          "median_s": 0.09641764000116382,
+          "min_s": 0.09634333999929368,
+          "max_s": 0.09702149799886683,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm text compiled",
+          "n": 1000,
+          "setup_s": 0.006783848999475595,
+          "per_record_s": 9.641764000116382e-05
+        },
+        {
+          "median_s": 0.09617828999944322,
+          "min_s": 0.09600751099969784,
+          "max_s": 0.09632534000047599,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm literal compiled",
+          "n": 1000,
+          "setup_s": 4.173900015302934e-05,
+          "per_record_s": 9.617828999944323e-05
+        },
+        {
+          "median_s": 0.045649939000213635,
+          "min_s": 0.04537142949993722,
+          "max_s": 0.04771370050002588,
+          "number": 2,
+          "repeats": 7,
+          "tool": "j-perm + jmespath plugin",
+          "n": 1000,
+          "setup_s": 3.9708998883725144e-05,
+          "per_record_s": 4.564993900021363e-05
+        }
+      ]
+    },
+    "restructure": {
+      "title": "Deep restructuring",
+      "sizes": [
+        10,
+        1000
+      ],
+      "skipped": {
+        "json-logic": "rules language: no object construction"
+      },
+      "notes": {},
+      "results": [
+        {
+          "median_s": 7.863497899291001e-06,
+          "min_s": 7.855355961328696e-06,
+          "max_s": 7.89256959028764e-06,
+          "number": 7616,
+          "repeats": 7,
+          "tool": "python",
+          "n": 10,
+          "setup_s": 3.7200006772764027e-06,
+          "per_record_s": 7.863497899291001e-07
+        },
+        {
+          "median_s": 0.00020638053093094153,
+          "min_s": 0.00020562432216616593,
+          "max_s": 0.00020706462886589658,
+          "number": 388,
+          "repeats": 7,
+          "tool": "jmespath",
+          "n": 10,
+          "setup_s": 0.00019937000070058275,
+          "per_record_s": 2.0638053093094152e-05
+        },
+        {
+          "median_s": 0.0017512159629404778,
+          "min_s": 0.0017417148888785891,
+          "max_s": 0.0017745190925779752,
+          "number": 54,
+          "repeats": 7,
+          "tool": "glom",
+          "n": 10,
+          "setup_s": 1.219999830937013e-06,
+          "per_record_s": 0.00017512159629404778
+        },
+        {
+          "median_s": 0.0005126846934177779,
+          "min_s": 0.0005108489270102578,
+          "max_s": 0.0005192601532867793,
+          "number": 137,
+          "repeats": 7,
+          "tool": "jq",
+          "n": 10,
+          "setup_s": 0.0013823879999108613,
+          "per_record_s": 5.126846934177779e-05
+        },
+        {
+          "median_s": 0.0021931737906967564,
+          "min_s": 0.0021766042790722865,
+          "max_s": 0.0022515334651046054,
+          "number": 43,
+          "repeats": 7,
+          "tool": "jsonata",
+          "n": 10,
+          "setup_s": 0.0006704689985781442,
+          "per_record_s": 0.00021931737906967565
+        },
+        {
+          "median_s": 0.002220455324959403,
+          "min_s": 0.0022014216000115993,
+          "max_s": 0.002300412424983733,
+          "number": 40,
+          "repeats": 7,
+          "tool": "j-perm",
+          "n": 10,
+          "setup_s": 1.1800002539530396e-06,
+          "per_record_s": 0.00022204553249594028
+        },
+        {
+          "median_s": 0.0021378837045217965,
+          "min_s": 0.002107768772723582,
+          "max_s": 0.0022844825681948514,
+          "number": 44,
+          "repeats": 7,
+          "tool": "j-perm compiled",
+          "n": 10,
+          "setup_s": 4.470999920158647e-05,
+          "per_record_s": 0.00021378837045217964
+        },
+        {
+          "median_s": 0.002172967767428206,
+          "min_s": 0.0021550413023147105,
+          "max_s": 0.0021960363488307297,
+          "number": 43,
+          "repeats": 7,
+          "tool": "j-perm text",
+          "n": 10,
+          "setup_s": 1.0500007192604244e-06,
+          "per_record_s": 0.0002172967767428206
+        },
+        {
+          "median_s": 0.002114158325597135,
+          "min_s": 0.0021031153488408117,
+          "max_s": 0.002123202511642756,
+          "number": 43,
+          "repeats": 7,
+          "tool": "j-perm text compiled",
+          "n": 10,
+          "setup_s": 0.009674335000454448,
+          "per_record_s": 0.00021141583255971348
+        },
+        {
+          "median_s": 0.0021269500476115526,
+          "min_s": 0.0021205376666503504,
+          "max_s": 0.0021464390475947376,
+          "number": 42,
+          "repeats": 7,
+          "tool": "j-perm literal compiled",
+          "n": 10,
+          "setup_s": 2.8479000320658088e-05,
+          "per_record_s": 0.00021269500476115525
+        },
+        {
+          "median_s": 0.0010575934878189156,
+          "min_s": 0.0010531981219528684,
+          "max_s": 0.001074708207297812,
+          "number": 82,
+          "repeats": 7,
+          "tool": "python",
+          "n": 1000,
+          "setup_s": 3.7200006772764027e-06,
+          "per_record_s": 1.0575934878189155e-06
+        },
+        {
+          "median_s": 0.021081837500332767,
+          "min_s": 0.020981292750093417,
+          "max_s": 0.021624334000080125,
+          "number": 4,
+          "repeats": 7,
+          "tool": "jmespath",
+          "n": 1000,
+          "setup_s": 0.00019937000070058275,
+          "per_record_s": 2.1081837500332767e-05
+        },
+        {
+          "median_s": 0.1826848250002513,
+          "min_s": 0.18104381900047883,
+          "max_s": 0.18637646000024688,
+          "number": 1,
+          "repeats": 5,
+          "tool": "glom",
+          "n": 1000,
+          "setup_s": 1.219999830937013e-06,
+          "per_record_s": 0.0001826848250002513
+        },
+        {
+          "median_s": 0.05463556999893626,
+          "min_s": 0.05359382000096957,
+          "max_s": 0.05566141700001026,
+          "number": 1,
+          "repeats": 5,
+          "tool": "jq",
+          "n": 1000,
+          "setup_s": 0.0013823879999108613,
+          "per_record_s": 5.463556999893626e-05
+        },
+        {
+          "median_s": 0.22071956299987505,
+          "min_s": 0.21993966400077625,
+          "max_s": 0.22246421999989252,
+          "number": 1,
+          "repeats": 5,
+          "tool": "jsonata",
+          "n": 1000,
+          "setup_s": 0.0006704689985781442,
+          "per_record_s": 0.00022071956299987504
+        },
+        {
+          "median_s": 0.22245884999938426,
+          "min_s": 0.22026752300007502,
+          "max_s": 0.22599014400111628,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm",
+          "n": 1000,
+          "setup_s": 1.1800002539530396e-06,
+          "per_record_s": 0.00022245884999938425
+        },
+        {
+          "median_s": 0.21638370000073337,
+          "min_s": 0.2155566710007406,
+          "max_s": 0.2172377980004967,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm compiled",
+          "n": 1000,
+          "setup_s": 4.470999920158647e-05,
+          "per_record_s": 0.00021638370000073338
+        },
+        {
+          "median_s": 0.2225045190007222,
+          "min_s": 0.22110382200116874,
+          "max_s": 0.22788400100034778,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm text",
+          "n": 1000,
+          "setup_s": 1.0500007192604244e-06,
+          "per_record_s": 0.00022250451900072222
+        },
+        {
+          "median_s": 0.2154285409997101,
+          "min_s": 0.2138768640015769,
+          "max_s": 0.21929584499957855,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm text compiled",
+          "n": 1000,
+          "setup_s": 0.009674335000454448,
+          "per_record_s": 0.0002154285409997101
+        },
+        {
+          "median_s": 0.2165610789998027,
+          "min_s": 0.21443522300069162,
+          "max_s": 0.22646977300064464,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm literal compiled",
+          "n": 1000,
+          "setup_s": 2.8479000320658088e-05,
+          "per_record_s": 0.0002165610789998027
+        }
+      ]
+    },
+    "templating": {
+      "title": "Conditional templating",
+      "sizes": [
+        10,
+        1000
+      ],
+      "skipped": {},
+      "notes": {
+        "jmespath": "no conditional expression: uses the `cond && a || b` idiom",
+        "glom": "the whole label is a Python lambda (glom has no string templating)",
+        "json-logic": "list result wrapped into {labels: ...} in Python"
+      },
+      "results": [
+        {
+          "median_s": 1.292062774921805e-06,
+          "min_s": 1.2645695086792028e-06,
+          "max_s": 1.3077533612029852e-06,
+          "number": 223,
+          "repeats": 7,
+          "tool": "python",
+          "n": 10,
+          "setup_s": 3.189999915775843e-06,
+          "per_record_s": 1.2920627749218048e-07
+        },
+        {
+          "median_s": 6.856145024331339e-05,
+          "min_s": 6.792964441753337e-05,
+          "max_s": 7.078162985476631e-05,
+          "number": 824,
+          "repeats": 7,
+          "tool": "jmespath",
+          "n": 10,
+          "setup_s": 0.00011201000052096788,
+          "per_record_s": 6.856145024331338e-06
+        },
+        {
+          "median_s": 2.8475432868727744e-05,
+          "min_s": 2.82830931774228e-05,
+          "max_s": 2.9038997798862915e-05,
+          "number": 1363,
+          "repeats": 7,
+          "tool": "glom",
+          "n": 10,
+          "setup_s": 1.779999365680851e-06,
+          "per_record_s": 2.8475432868727742e-06
+        },
+        {
+          "median_s": 0.0001612253306666389,
+          "min_s": 0.00015905266666474443,
+          "max_s": 0.00016281343466835097,
+          "number": 375,
+          "repeats": 7,
+          "tool": "jq",
+          "n": 10,
+          "setup_s": 0.0013738580000790535,
+          "per_record_s": 1.612253306666389e-05
+        },
+        {
+          "median_s": 0.0006119431338037698,
+          "min_s": 0.000610828211264702,
+          "max_s": 0.0006197728450682865,
+          "number": 142,
+          "repeats": 7,
+          "tool": "jsonata",
+          "n": 10,
+          "setup_s": 0.00033036900094884913,
+          "per_record_s": 6.119431338037698e-05
+        },
+        {
+          "median_s": 7.797098788757894e-05,
+          "min_s": 7.709012785899041e-05,
+          "max_s": 7.920674562616704e-05,
+          "number": 743,
+          "repeats": 7,
+          "tool": "json-logic",
+          "n": 10,
+          "setup_s": 5.369998689275235e-06,
+          "per_record_s": 7.797098788757893e-06
+        },
+        {
+          "median_s": 0.0006269646696312391,
+          "min_s": 0.0006218486964176659,
+          "max_s": 0.0006300162678566526,
+          "number": 112,
+          "repeats": 7,
+          "tool": "j-perm",
+          "n": 10,
+          "setup_s": 1.119999069487676e-06,
+          "per_record_s": 6.26964669631239e-05
+        },
+        {
+          "median_s": 0.0005841730000082352,
+          "min_s": 0.0005815312978748607,
+          "max_s": 0.0005870687375961826,
+          "number": 141,
+          "repeats": 7,
+          "tool": "j-perm compiled",
+          "n": 10,
+          "setup_s": 4.49800008937018e-05,
+          "per_record_s": 5.841730000082352e-05
+        },
+        {
+          "median_s": 0.0006727015403128227,
+          "min_s": 0.0006671834838661814,
+          "max_s": 0.000675320088717971,
+          "number": 124,
+          "repeats": 7,
+          "tool": "j-perm text",
+          "n": 10,
+          "setup_s": 2.02999945031479e-06,
+          "per_record_s": 6.727015403128227e-05
+        },
+        {
+          "median_s": 0.0006304183228303014,
+          "min_s": 0.0006287236771648053,
+          "max_s": 0.0006340368110227067,
+          "number": 127,
+          "repeats": 7,
+          "tool": "j-perm text compiled",
+          "n": 10,
+          "setup_s": 0.0027340859996911604,
+          "per_record_s": 6.304183228303014e-05
+        },
+        {
+          "median_s": 0.0006057875434767018,
+          "min_s": 0.0005790938188431977,
+          "max_s": 0.000636727855081794,
+          "number": 138,
+          "repeats": 7,
+          "tool": "j-perm literal compiled",
+          "n": 10,
+          "setup_s": 4.411000008985866e-05,
+          "per_record_s": 6.057875434767018e-05
+        },
+        {
+          "median_s": 0.00014267242916427374,
+          "min_s": 0.00013867783124699902,
+          "max_s": 0.0001437476979162966,
+          "number": 480,
+          "repeats": 7,
+          "tool": "python",
+          "n": 1000,
+          "setup_s": 3.189999915775843e-06,
+          "per_record_s": 1.4267242916427374e-07
+        },
+        {
+          "median_s": 0.006292039533339751,
+          "min_s": 0.0062508555999860015,
+          "max_s": 0.0063178481334034585,
+          "number": 15,
+          "repeats": 7,
+          "tool": "jmespath",
+          "n": 1000,
+          "setup_s": 0.00011201000052096788,
+          "per_record_s": 6.292039533339751e-06
+        },
+        {
+          "median_s": 0.0017560750370143473,
+          "min_s": 0.0017525015185095038,
+          "max_s": 0.0017652776111087103,
+          "number": 54,
+          "repeats": 7,
+          "tool": "glom",
+          "n": 1000,
+          "setup_s": 1.779999365680851e-06,
+          "per_record_s": 1.7560750370143472e-06
+        },
+        {
+          "median_s": 0.015619330666595488,
+          "min_s": 0.015525889166686587,
+          "max_s": 0.015813550333405146,
+          "number": 6,
+          "repeats": 7,
+          "tool": "jq",
+          "n": 1000,
+          "setup_s": 0.0013738580000790535,
+          "per_record_s": 1.561933066659549e-05
+        },
+        {
+          "median_s": 0.059844781000720104,
+          "min_s": 0.05978505100028997,
+          "max_s": 0.06011365999984264,
+          "number": 1,
+          "repeats": 5,
+          "tool": "jsonata",
+          "n": 1000,
+          "setup_s": 0.00033036900094884913,
+          "per_record_s": 5.98447810007201e-05
+        },
+        {
+          "median_s": 0.007716367999970923,
+          "min_s": 0.007666800583289539,
+          "max_s": 0.007834146916593454,
+          "number": 12,
+          "repeats": 7,
+          "tool": "json-logic",
+          "n": 1000,
+          "setup_s": 5.369998689275235e-06,
+          "per_record_s": 7.716367999970923e-06
+        },
+        {
+          "median_s": 0.05975139099973603,
+          "min_s": 0.059616059999825666,
+          "max_s": 0.05982764100008353,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm",
+          "n": 1000,
+          "setup_s": 1.119999069487676e-06,
+          "per_record_s": 5.975139099973603e-05
+        },
+        {
+          "median_s": 0.05633405600019614,
+          "min_s": 0.05595245699987572,
+          "max_s": 0.05649705600080779,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm compiled",
+          "n": 1000,
+          "setup_s": 4.49800008937018e-05,
+          "per_record_s": 5.6334056000196145e-05
+        },
+        {
+          "median_s": 0.0635090340001625,
+          "min_s": 0.06315481499950693,
+          "max_s": 0.06365929399908055,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm text",
+          "n": 1000,
+          "setup_s": 2.02999945031479e-06,
+          "per_record_s": 6.35090340001625e-05
+        },
+        {
+          "median_s": 0.06107461799911107,
+          "min_s": 0.06078629799958435,
+          "max_s": 0.06173277699963364,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm text compiled",
+          "n": 1000,
+          "setup_s": 0.0027340859996911604,
+          "per_record_s": 6.107461799911106e-05
+        },
+        {
+          "median_s": 0.056921485000202665,
+          "min_s": 0.05593770700033929,
+          "max_s": 0.05845505199977197,
+          "number": 1,
+          "repeats": 5,
+          "tool": "j-perm literal compiled",
+          "n": 1000,
+          "setup_s": 4.411000008985866e-05,
+          "per_record_s": 5.6921485000202664e-05
+        }
+      ]
+    },
+    "tiny": {
+      "title": "Tiny document (per-call overhead)",
+      "sizes": [
+        1
+      ],
+      "skipped": {
+        "json-logic": "rules language: no object construction"
+      },
+      "notes": {},
+      "results": [
+        {
+          "median_s": 1.8717904050655773e-07,
+          "min_s": 1.8641151289362804e-07,
+          "max_s": 1.8931040583295246e-07,
+          "number": 6775,
+          "repeats": 7,
+          "tool": "python",
+          "n": 1,
+          "setup_s": 2.8100002964492887e-06,
+          "per_record_s": 1.8717904050655773e-07
+        },
+        {
+          "median_s": 7.226819866785761e-06,
+          "min_s": 7.165870780467709e-06,
+          "max_s": 7.413792197092976e-06,
+          "number": 3614,
+          "repeats": 7,
+          "tool": "jmespath",
+          "n": 1,
+          "setup_s": 8.904900096240453e-05,
+          "per_record_s": 7.226819866785761e-06
+        },
+        {
+          "median_s": 2.2846334613114832e-05,
+          "min_s": 2.2584255278551884e-05,
+          "max_s": 2.4198987204636243e-05,
+          "number": 1563,
+          "repeats": 7,
+          "tool": "glom",
+          "n": 1,
+          "setup_s": 1.059999704011716e-06,
+          "per_record_s": 2.2846334613114832e-05
+        },
+        {
+          "median_s": 1.8712284694886253e-05,
+          "min_s": 1.836055590840194e-05,
+          "max_s": 1.9860791435118003e-05,
+          "number": 1261,
+          "repeats": 7,
+          "tool": "jq",
+          "n": 1,
+          "setup_s": 0.0012747379987558816,
+          "per_record_s": 1.8712284694886253e-05
+        },
+        {
+          "median_s": 5.625525396754334e-05,
+          "min_s": 5.606764712950095e-05,
+          "max_s": 5.737030646969565e-05,
+          "number": 819,
+          "repeats": 7,
+          "tool": "jsonata",
+          "n": 1,
+          "setup_s": 0.00025763899975572713,
+          "per_record_s": 5.625525396754334e-05
+        },
+        {
+          "median_s": 8.183115757554958e-05,
+          "min_s": 7.993750302991219e-05,
+          "max_s": 8.78458121212933e-05,
+          "number": 495,
+          "repeats": 7,
+          "tool": "j-perm",
+          "n": 1,
+          "setup_s": 1.0300009307684377e-06,
+          "per_record_s": 8.183115757554958e-05
+        },
+        {
+          "median_s": 7.266811555449817e-05,
+          "min_s": 7.156038370373641e-05,
+          "max_s": 7.615264296301002e-05,
+          "number": 675,
+          "repeats": 7,
+          "tool": "j-perm compiled",
+          "n": 1,
+          "setup_s": 4.166899998381268e-05,
+          "per_record_s": 7.266811555449817e-05
+        },
+        {
+          "median_s": 9.041608349593624e-05,
+          "min_s": 9.00111106814629e-05,
+          "max_s": 9.252485437067203e-05,
+          "number": 515,
+          "repeats": 7,
+          "tool": "j-perm text",
+          "n": 1,
+          "setup_s": 9.800005500437692e-07,
+          "per_record_s": 9.041608349593624e-05
+        },
+        {
+          "median_s": 7.180311661855108e-05,
+          "min_s": 7.152611953335334e-05,
+          "max_s": 7.282116035088243e-05,
+          "number": 686,
+          "repeats": 7,
+          "tool": "j-perm text compiled",
+          "n": 1,
+          "setup_s": 0.0034438239999872167,
+          "per_record_s": 7.180311661855108e-05
+        },
+        {
+          "median_s": 7.229923538257585e-05,
+          "min_s": 7.107602046659334e-05,
+          "max_s": 7.431683479542336e-05,
+          "number": 684,
+          "repeats": 7,
+          "tool": "j-perm literal compiled",
+          "n": 1,
+          "setup_s": 3.5480001315590926e-05,
+          "per_record_s": 7.229923538257585e-05
+        },
+        {
+          "median_s": 9.252722693451597e-05,
+          "min_s": 9.200478966855419e-05,
+          "max_s": 9.457928966577797e-05,
+          "number": 542,
+          "repeats": 7,
+          "tool": "j-perm sandbox compiled",
+          "n": 1,
+          "setup_s": 2.4840001060510986e-05,
+          "per_record_s": 9.252722693451597e-05
+        },
+        {
+          "median_s": 8.459492000196512e-05,
+          "min_s": 8.351967293813632e-05,
+          "max_s": 8.819256000124904e-05,
+          "number": 425,
+          "repeats": 7,
+          "tool": "j-perm async compiled",
+          "n": 1,
+          "setup_s": 2.148000021406915e-05,
+          "per_record_s": 8.459492000196512e-05
+        }
+      ]
+    }
+  },
+  "setup": [
+    {
+      "what": "j-perm: build_default_engine()",
+      "median_s": 0.00032903000101214275,
+      "min_s": 0.0003128890002699336,
+      "repeats": 7
+    },
+    {
+      "what": "j-perm: EngineBuilder(data='literal').build()",
+      "median_s": 0.00031576900073559955,
+      "min_s": 0.00030702999902132433,
+      "repeats": 7
+    },
+    {
+      "what": "j-perm: EngineBuilder().use(JmesPathPlugin()).build()",
+      "median_s": 0.0003141089982818812,
+      "min_s": 0.0003079390007769689,
+      "repeats": 7
+    },
+    {
+      "what": "j-perm: parse_text(restructure text spec)",
+      "median_s": 0.009702043998913723,
+      "min_s": 0.009479563999775564,
+      "repeats": 7
+    },
+    {
+      "what": "j-perm: parse_text(tiny text spec)",
+      "median_s": 0.0030186750009306706,
+      "min_s": 0.0029976650002936367,
+      "repeats": 7
+    },
+    {
+      "what": "j-perm: engine.compile(restructure JSON spec)",
+      "median_s": 1.0300000212737359e-05,
+      "min_s": 9.939998562913388e-06,
+      "repeats": 7
+    },
+    {
+      "what": "j-perm: engine.compile(restructure text spec)",
+      "median_s": 2.6450001314515248e-05,
+      "min_s": 2.553000012994744e-05,
+      "repeats": 7
+    },
+    {
+      "what": "j-perm: engine.compile(tiny JSON spec)",
+      "median_s": 1.1439999070717022e-05,
+      "min_s": 1.1359999916749075e-05,
+      "repeats": 7
+    },
+    {
+      "what": "jq: jq.compile(restructure program)",
+      "median_s": 0.0012281979998078896,
+      "min_s": 0.001206787999763037,
+      "repeats": 7
+    },
+    {
+      "what": "jsonata: Jsonata(restructure expression)",
+      "median_s": 0.0005531690003408585,
+      "min_s": 0.0005410290013969643,
+      "repeats": 7
+    },
+    {
+      "what": "jmespath: parse(restructure expression), uncached",
+      "median_s": 0.00012835899906349368,
+      "min_s": 0.00012190899906272534,
+      "repeats": 7
+    }
+  ],
+  "total_runtime_s": 72.80817693099925
+}

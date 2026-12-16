@@ -11,8 +11,10 @@ handlers/        – ActionHandler + co-located ActionMatcher impls, by logical 
                      container  – recursive list/dict descent
                      identity   – scalar pass-through
 resolvers/       – ValueResolver impls (JSON Pointer, …)
-factory.py       – ``build_default_engine``
+builder.py       – ``EngineBuilder``, ``Limits``, plugins, ``build_default_engine``
 """
+
+__version__ = "2.0.0"
 
 # -- core ----------------------------------------------------------
 from .core import (
@@ -24,7 +26,6 @@ from .core import (
     AsyncStageProcessor,
     StageNode,
     StageRegistry,
-    Stage,  # alias → StageProcessor
     Middleware,
     AsyncMiddleware,
     ActionMatcher,
@@ -39,10 +40,44 @@ from .core import (
     ControlFlowSignal,
     PipelineSignal,
     Engine,
-    UnescapeRule
+    UnescapeRule,
+    DeferredValue,
 )
+# -- errors --------------------------------------------------------
+from .core import UnknownStepError
+from .errors import (
+    JPermError,
+    PathNotFoundError,
+    LimitExceededError,
+    LimitValueError,
+    LimitRuntimeError,
+    LimitRecursionError,
+    LimitTimeoutError,
+    NamespaceError,
+    AccessDeniedError,
+    FATAL_ERRORS,
+)
+from .text import TextSyntaxError
+# -- namespaces & sandboxes ---------------------------------------
+from .namespaces import Namespace, NamespaceTable
+from .sandbox import Restriction, NameRestriction, PathRestriction
 # -- factory -------------------------------------------------------
-from .factory import build_default_engine, build_default_async_engine
+from .limits import (
+    Limits,
+    LimitField,
+    LimitGroup,
+    CORE_LIMIT_GROUPS,
+    LIMIT_GROUPS_ENTRY_POINT,
+    discover_limit_groups,
+)
+from .builder import (
+    EngineBuilder,
+    BuildContext,
+    Plugin,
+    CorePlugin,
+    build_default_engine,
+    build_default_async_engine,
+)
 # -- handlers (grouped by logical system) --------------------------
 from .handlers import (
     # template
@@ -82,20 +117,14 @@ from .handlers import (
     ne_handler,
     in_handler,
     exists_handler,
-    add_handler,
     make_add_handler,
-    sub_handler,
     make_sub_handler,
-    mul_handler,
     make_mul_handler,
     div_handler,
-    pow_handler,
     make_pow_handler,
     mod_handler,
     round_handler,
-    str_split_handler,
     make_str_split_handler,
-    str_join_handler,
     make_str_join_handler,
     str_slice_handler,
     str_upper_handler,
@@ -103,20 +132,14 @@ from .handlers import (
     str_strip_handler,
     str_lstrip_handler,
     str_rstrip_handler,
-    str_replace_handler,
     make_str_replace_handler,
     str_contains_handler,
     str_startswith_handler,
     str_endswith_handler,
-    regex_match_handler,
     make_regex_match_handler,
-    regex_search_handler,
     make_regex_search_handler,
-    regex_findall_handler,
     make_regex_findall_handler,
-    regex_replace_handler,
     make_regex_replace_handler,
-    regex_groups_handler,
     make_regex_groups_handler,
     len_handler,
     keys_handler,
@@ -135,9 +158,7 @@ from .handlers import (
     abs_handler,
     floor_handler,
     ceil_handler,
-    map_handler,
     make_map_handler,
-    filter_handler,
     make_filter_handler,
     # container
     ContainerMatcher,
@@ -168,7 +189,6 @@ from .handlers import (
     CallHandler,
     RaiseMatcher,
     RaiseHandler,
-    JPermError,
     ReturnMatcher,
     ReturnHandler,
 )
@@ -189,24 +209,15 @@ from .stages import (
     DeleteShorthandProcessor,
     AssignShorthandMatcher,
     AssignShorthandProcessor,
-    build_default_shorthand_stages,
 )
 # -- casters -----------------------------------------------------------
 from .casters import BUILTIN_CASTERS
 # -- construct groups --------------------------------------------------
-from .construct_groups import (
-    CORE_HANDLERS,
-    LOGICAL_HANDLERS,
-    COMPARISON_HANDLERS,
-    MATH_HANDLERS,
-    STRING_HANDLERS,
-    REGEX_HANDLERS,
-    ALL_HANDLERS_NO_CAST,
-    get_all_handlers,
-    get_all_handlers_with_limits,
-)
+from .construct_groups import CONSTRUCT_GROUPS, select_constructs
+from .registries import ENTRY_POINT_GROUP, RegistryKind, discover_registry_kinds
 
 __all__ = [
+    "__version__",
     # core
     "ExecutionContext",
     "ValueResolver",
@@ -215,7 +226,6 @@ __all__ = [
     "AsyncStageProcessor",
     "StageNode",
     "StageRegistry",
-    "Stage",
     "Middleware",
     "AsyncMiddleware",
     "ActionMatcher",
@@ -231,6 +241,8 @@ __all__ = [
     "PipelineSignal",
     "Engine",
     "UnescapeRule",
+    "ValueProcessor",
+    "DeferredValue",
     # shared matchers
     "OpMatcher",
     "AlwaysMatcher",
@@ -241,7 +253,6 @@ __all__ = [
     "DeleteShorthandProcessor",
     "AssignShorthandMatcher",
     "AssignShorthandProcessor",
-    "build_default_shorthand_stages",
     # handlers
     "TemplMatcher",
     "TemplSubstHandler",
@@ -264,20 +275,14 @@ __all__ = [
     "ne_handler",
     "in_handler",
     "exists_handler",
-    "add_handler",
     "make_add_handler",
-    "sub_handler",
     "make_sub_handler",
-    "mul_handler",
     "make_mul_handler",
     "div_handler",
-    "pow_handler",
     "make_pow_handler",
     "mod_handler",
     "round_handler",
-    "str_split_handler",
     "make_str_split_handler",
-    "str_join_handler",
     "make_str_join_handler",
     "str_slice_handler",
     "str_upper_handler",
@@ -285,20 +290,14 @@ __all__ = [
     "str_strip_handler",
     "str_lstrip_handler",
     "str_rstrip_handler",
-    "str_replace_handler",
     "make_str_replace_handler",
     "str_contains_handler",
     "str_startswith_handler",
     "str_endswith_handler",
-    "regex_match_handler",
     "make_regex_match_handler",
-    "regex_search_handler",
     "make_regex_search_handler",
-    "regex_findall_handler",
     "make_regex_findall_handler",
-    "regex_replace_handler",
     "make_regex_replace_handler",
-    "regex_groups_handler",
     "make_regex_groups_handler",
     "len_handler",
     "keys_handler",
@@ -317,9 +316,7 @@ __all__ = [
     "abs_handler",
     "floor_handler",
     "ceil_handler",
-    "map_handler",
     "make_map_handler",
-    "filter_handler",
     "make_filter_handler",
     "ContainerMatcher",
     "RecursiveDescentHandler",
@@ -355,6 +352,27 @@ __all__ = [
     "RaiseMatcher",
     "RaiseHandler",
     "JPermError",
+    "LimitExceededError",
+    "PathNotFoundError",
+    "UnknownStepError",
+    "LimitValueError",
+    "LimitRuntimeError",
+    "LimitRecursionError",
+    "LimitTimeoutError",
+    "TextSyntaxError",
+    "CONSTRUCT_GROUPS",
+    "RegistryKind",
+    "ENTRY_POINT_GROUP",
+    "discover_registry_kinds",
+    "select_constructs",
+    "NamespaceError",
+    "AccessDeniedError",
+    "FATAL_ERRORS",
+    "Namespace",
+    "NamespaceTable",
+    "Restriction",
+    "NameRestriction",
+    "PathRestriction",
     "ReturnMatcher",
     "ReturnHandler",
     # signals
@@ -367,19 +385,20 @@ __all__ = [
     "PointerResolver",
     # processors
     "PointerProcessor",
-    # factory
+    # builder
+    "EngineBuilder",
+    "Limits",
+    "LimitField",
+    "LimitGroup",
+    "CORE_LIMIT_GROUPS",
+    "LIMIT_GROUPS_ENTRY_POINT",
+    "discover_limit_groups",
+    "BuildContext",
+    "Plugin",
+    "CorePlugin",
     "build_default_engine",
     "build_default_async_engine",
     # casters
     "BUILTIN_CASTERS",
     # construct groups
-    "CORE_HANDLERS",
-    "LOGICAL_HANDLERS",
-    "COMPARISON_HANDLERS",
-    "MATH_HANDLERS",
-    "STRING_HANDLERS",
-    "REGEX_HANDLERS",
-    "ALL_HANDLERS_NO_CAST",
-    "get_all_handlers",
-    "get_all_handlers_with_limits",
 ]

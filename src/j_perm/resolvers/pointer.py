@@ -13,9 +13,11 @@ Self-contained implementation with full support for:
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any, List, Tuple
 
 from ..core import ValueResolver
+from ..errors import LimitValueError, PathNotFoundError
 
 
 class PointerResolver(ValueResolver):
@@ -28,6 +30,17 @@ class PointerResolver(ValueResolver):
     """
 
     _SLICE_RE = re.compile(r"(.+)\[(-?\d*):(-?\d*)]$")
+
+    def __init__(self, *, max_list_items: int | None = None) -> None:
+        #: writing at a list index beyond the end pads the list; this caps the
+        #: resulting length (``Limits(ops={'list_max_items': ...})``), so ``/a/5000000``
+        #: cannot allocate a huge list.
+        self.max_list_items = max_list_items
+
+    def _check_pad(self, ptr: str, idx: int) -> None:
+        if self.max_list_items is not None and idx >= self.max_list_items:
+            raise LimitValueError(
+                f"{ptr}: list index {idx} exceeds the limit of {self.max_list_items} items")
 
     # -- read ---------------------------------------------------------------
 
@@ -71,6 +84,8 @@ class PointerResolver(ValueResolver):
             parent.append(value)
         elif isinstance(parent, list):
             idx = int(leaf)
+            if idx >= len(parent):
+                self._check_pad(path, idx)
             while idx >= len(parent):
                 parent.append(None)
             parent[idx] = value
@@ -84,11 +99,14 @@ class PointerResolver(ValueResolver):
 
         Works on both dicts (by key) and lists (by integer index).
         """
-        parent, leaf = self._ensure_parent(data, path, create=False)
-        if isinstance(parent, list):
-            del parent[int(leaf)]
-        else:
-            del parent[leaf]
+        try:
+            parent, leaf = self._ensure_parent(data, path, create=False)
+            if isinstance(parent, list):
+                del parent[int(leaf)]
+            else:
+                del parent[leaf]
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise PathNotFoundError(path, path.rsplit("/", 1)[-1], f"cannot delete ({exc})") from None
         return data
 
     # -- internal helpers ---------------------------------------------------
@@ -122,12 +140,24 @@ class PointerResolver(ValueResolver):
             key = self._decode(raw_tok)
 
             if isinstance(cur, (list, tuple)):
-                idx = int(key)
+                try:
+                    idx = int(key)
+                    item = cur[idx]
+                except ValueError:
+                    raise PathNotFoundError(ptr, key, f"{key!r} is not a list index") from None
+                except IndexError:
+                    raise PathNotFoundError(
+                        ptr, key, f"index {key} out of range (length {len(cur)})") from None
                 parents.append((cur, idx))
-                cur = cur[idx]
-            else:
+                cur = item
+            elif isinstance(cur, Mapping):
+                if key not in cur:
+                    raise PathNotFoundError(ptr, key, f"no key {key!r}")
                 parents.append((cur, key))
                 cur = cur[key]
+            else:
+                raise PathNotFoundError(
+                    ptr, key, f"cannot look up {key!r} inside a value of type {type(cur).__name__}")
 
         return cur
 
@@ -176,6 +206,7 @@ class PointerResolver(ValueResolver):
                 idx = int(token)
                 if idx >= len(cur):
                     if create:
+                        self._check_pad(ptr, idx)
                         while idx >= len(cur):
                             cur.append({})
                     else:

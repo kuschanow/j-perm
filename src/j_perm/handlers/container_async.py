@@ -6,7 +6,8 @@ an async construct nested anywhere inside a list/dict value is awaited.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from ..core import AsyncActionHandler, ExecutionContext
 from .container import RecursiveDescentHandler

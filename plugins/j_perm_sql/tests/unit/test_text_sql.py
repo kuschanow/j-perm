@@ -1,8 +1,8 @@
 """Tests for the SQL text syntax (parse_sql + sql{ } / sql_write{ } stages)."""
 import pytest
 
-from j_perm import build_default_engine
-from j_perm_sql import install_sql, install_sql_write
+from j_perm import EngineBuilder, build_default_engine
+from j_perm_sql import SqlPlugin, SqlWritePlugin
 from j_perm_sql.text import parse_sql
 
 
@@ -179,16 +179,14 @@ def test_delete_where_and_all():
 # ───────────────────────── stages / engine integration ─────────────────────
 
 def _sql_engine(**kw):
-    eng = build_default_engine()
     calls = []
-    install_sql(eng, lambda sql, params: calls.append((sql, params)) or [{"ok": 1}], **kw)
+    eng = EngineBuilder().use(SqlPlugin(lambda sql, params: calls.append((sql, params)) or [{"ok": 1}], **kw)).build()
     return eng, calls
 
 
 def _write_engine(**kw):
-    eng = build_default_engine()
     calls = []
-    install_sql_write(eng, lambda sql, params: calls.append((sql, params)) or [], **kw)
+    eng = EngineBuilder().use(SqlWritePlugin(lambda sql, params: calls.append((sql, params)) or [], **kw)).build()
     return eng, calls
 
 
@@ -249,8 +247,7 @@ def test_trailing_text_after_block():
 
 
 def test_text_syntax_disabled_on_install():
-    eng = build_default_engine(text_syntax=False)
-    install_sql(eng, lambda sql, params: [], text_syntax=False)
+    eng = EngineBuilder(text_syntax=False).use(SqlPlugin(lambda sql, params: [], text_syntax=False)).build()
     with pytest.raises(ValueError):
         eng.apply('sql{ select * from t }', source={}, dest={})
 
@@ -267,3 +264,95 @@ def test_no_langforge_at_runtime():
     import sys
     import j_perm_sql.text  # noqa: F401
     assert "langforge" not in sys.modules
+
+
+def test_keywords_are_case_insensitive():
+    lower = parse_sql("select id from t where a >= 1 order by id desc")
+    assert parse_sql("SELECT id FROM t WHERE a >= 1 ORDER BY id DESC") == lower
+    assert parse_sql("Select id From t Where a >= 1 Order By id Desc") == lower
+
+
+def test_syntax_error_is_located():
+    from j_perm.text import TextSyntaxError
+    with pytest.raises(TextSyntaxError) as ei:
+        parse_sql("select id\nfrm t")
+    assert "unexpected 'frm'" in str(ei.value)
+    assert (ei.value.lineno, ei.value.offset) == (2, 1)
+
+
+# ───────────────────────── namespaces & append in blocks ───────────────────
+
+def _recording_engine():
+    from j_perm import EngineBuilder
+    from j_perm_sql import SqlPlugin
+    log = []
+
+    def ex(sql, params):
+        log.append((sql, params))
+        return [{"id": 1}]
+
+    return EngineBuilder().use(SqlPlugin(ex)).add_namespace("cfg").build(), log
+
+
+def test_block_header_named_namespace():
+    eng, _ = _recording_engine()
+    assert eng.apply("dest:/rows = sql{ select id from t }", source={}, dest={}) == {
+        "rows": [{"id": 1}]}
+
+
+def test_block_header_append():
+    eng, _ = _recording_engine()
+    out = eng.apply(["/r[] = sql{ select id from t }"] * 2, source={}, dest={})
+    assert out == {"r": [[{"id": 1}], [{"id": 1}]]}   # one element per query
+
+
+def test_named_namespace_pointer_inside_query():
+    eng, log = _recording_engine()
+    eng.apply("/r = sql{ select id from t where x = $(cfg:/x) }", source={}, dest={},
+              namespaces={"cfg": {"x": 7}})
+    assert log[-1] == ('SELECT "id" FROM "t" WHERE "x" = ?', [7])
+
+
+async def test_async_write_result_appends():
+    from j_perm import EngineBuilder
+    from j_perm_sql import SqlPlugin
+
+    async def ex(sql, params):
+        return [{"id": 1}]
+
+    eng = EngineBuilder().use(SqlPlugin(ex)).build_async()
+    out = await eng.apply_async(["/r[] = sql{ select id from t }"] * 2, source={}, dest={})
+    assert out == {"r": [[{"id": 1}], [{"id": 1}]]}
+
+
+def test_async_executor_on_sync_engine_is_a_clear_error():
+    from j_perm import EngineBuilder
+    from j_perm_sql import SqlPlugin
+
+    async def ex(sql, params):  # pragma: no cover - never awaited
+        return []
+
+    eng = EngineBuilder().use(SqlPlugin(ex)).build()
+    with pytest.raises(TypeError, match="build_async"):
+        eng.apply("/r = sql{ select a from t }", source={}, dest={})
+    with pytest.raises(TypeError, match="build_async"):
+        eng.compile("/r = sql{ select a from t }").apply(source={}, dest={})
+
+
+@pytest.mark.parametrize("ids, sql, params", [
+    ([1, 2, 3], 'SELECT "id" FROM "t" WHERE "id" IN (?, ?, ?)', [1, 2, 3]),
+    (7, 'SELECT "id" FROM "t" WHERE "id" IN (?)', [7]),
+])
+def test_in_with_a_data_list_expands(ids, sql, params):
+    from j_perm_sql.text import parse_sql
+    spec = parse_sql("select id from t where id in ($(/ids))")
+    assert spec["$select"]["where"] == {"$in": [{"$col": {"name": "id"}}, {"$ref": "/ids"}]}
+    eng, calls = _sql_engine()
+    eng.apply("/r = sql{ select id from t where id in ($(/ids)) }", source={"ids": ids}, dest={})
+    assert calls == [(sql, params)]
+
+
+def test_in_with_several_items_stays_a_list():
+    from j_perm_sql.text import parse_sql
+    spec = parse_sql("select id from t where id in (1, $(/x))")
+    assert spec["$select"]["where"]["$in"][1] == [1, {"$ref": "/x"}]

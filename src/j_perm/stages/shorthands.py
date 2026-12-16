@@ -39,9 +39,10 @@ After AssignShorthandStage (priority 0)::
 
 from __future__ import annotations
 
-from typing import Any, List, Mapping
+from collections.abc import Mapping
+from typing import Any, List
 
-from ..core import ExecutionContext, StageMatcher, StageNode, StageProcessor, StageRegistry
+from ..core import ExecutionContext, StageMatcher, StageProcessor
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -60,7 +61,9 @@ class AssertShorthandMatcher(StageMatcher):
 
 
 class AssertShorthandProcessor(StageProcessor):
-    """Extract and expand ``~assert`` keys from shorthand dicts.
+    """Extract and expand ``~assert`` / ``~assertD`` keys from shorthand dicts.
+
+    ``~assertD`` checks paths in ``dest`` (an unprefixed ``/p`` becomes ``dest:/p``).
 
     Expansion rules:
     * Value is a mapping  → each entry becomes ``{op, path, equals}``
@@ -78,14 +81,17 @@ class AssertShorthandProcessor(StageProcessor):
                 remaining = {}
 
                 for key, value in step.items():
-                    if key == "~assert":
+                    if key in ("~assert", "~assertD"):
+                        # ~assertD checks dest: unprefixed paths get the dest: prefix
+                        fix = (lambda p: p if not isinstance(p, str) or not p.startswith("/")
+                               else "dest:" + p) if key == "~assertD" else (lambda p: p)
                         if isinstance(value, Mapping):
                             expanded.extend(
-                                [{"op": "assert", "path": p, "equals": eq} for p, eq in value.items()]
+                                [{"op": "assert", "path": fix(p), "equals": eq} for p, eq in value.items()]
                             )
                         else:
                             paths = value if isinstance(value, list) else [value]
-                            expanded.extend([{"op": "assert", "path": p} for p in paths])
+                            expanded.extend([{"op": "assert", "path": fix(p)} for p in paths])
                     else:
                         remaining[key] = value
 
@@ -182,52 +188,10 @@ class AssignShorthandProcessor(StageProcessor):
                     append = key.endswith("[]")
                     dst = f"{key[:-2]}/-" if append else key
 
-                    if isinstance(value, str) and value.startswith(("/", "_:", "@:", "&:", "!:")):
+                    if ctx.engine.namespaces.is_pointer(value, ctx):
                         out.append({"op": "copy", "from": value, "path": dst, "ignore_missing": True})
                     else:
                         out.append({"op": "set", "path": dst, "value": value})
             else:
                 out.append(step)
         return out
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Factory helper
-# ─────────────────────────────────────────────────────────────────────────────
-
-
-def build_default_shorthand_stages() -> StageRegistry:
-    """Create a ``StageRegistry`` pre-loaded with the standard shorthand stages.
-
-    Stages (by priority):
-    * ``AssertShorthandProcessor``  (100) — ``~assert`` / ``~assertD``
-    * ``DeleteShorthandProcessor``  ( 50) — ``~delete``
-    * ``AssignShorthandProcessor``  (  0) — fallback for ``/path`` / ``/path[]``
-
-    Returns a ``StageRegistry`` that can be used directly as the ``stages``
-    parameter of a ``Pipeline``, or merged with other stages.
-    """
-    registry = StageRegistry()
-
-    registry.register(StageNode(
-        name="assert_shorthand",
-        priority=100,
-        matcher=AssertShorthandMatcher(),
-        processor=AssertShorthandProcessor(),
-    ))
-
-    registry.register(StageNode(
-        name="delete_shorthand",
-        priority=50,
-        matcher=DeleteShorthandMatcher(),
-        processor=DeleteShorthandProcessor(),
-    ))
-
-    registry.register(StageNode(
-        name="assign_shorthand",
-        priority=0,
-        matcher=AssignShorthandMatcher(),
-        processor=AssignShorthandProcessor(),
-    ))
-
-    return registry

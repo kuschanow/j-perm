@@ -20,6 +20,7 @@ from j_perm import (
 )
 from j_perm.core import AsyncStageProcessor, AsyncMiddleware, AsyncActionHandler
 from j_perm.processors.pointer_processor import PointerProcessor
+from j_perm.errors import LimitRecursionError, LimitRuntimeError, LimitTimeoutError, LimitValueError  # noqa: F401
 
 
 class TestAsyncStageProcessor:
@@ -325,8 +326,8 @@ class TestEngineAsync:
                 iterations.append(len(iterations))
                 # Stabilize after 3 iterations
                 if len(iterations) >= 3:
-                    return ctx.dest
-                return ctx.dest + 1
+                    return ctx.value
+                return ctx.value + 1
 
         class AlwaysMatcher(ActionMatcher):
             def matches(self, step):
@@ -711,7 +712,7 @@ class TestAsyncPipelineExtended:
 
         pipeline = Pipeline(registry=registry)
         ctx = ExecutionContext(source={}, dest={}, engine=engine_obj)
-        with pytest.raises(RuntimeError, match="Operation limit exceeded"):
+        with pytest.raises(LimitRuntimeError, match="Operation limit exceeded"):
             await pipeline.run_async({}, ctx)
 
 
@@ -863,7 +864,7 @@ class TestEngineAsyncExtended:
             async def execute(self, step, ctx):
                 class MySig(PipelineSignal):
                     def handle(self, ctx):
-                        ctx.dest = "signal_result"
+                        ctx.value = "signal_result"
                 raise MySig()
 
         value_registry = ActionTypeRegistry()
@@ -903,7 +904,7 @@ class TestEngineAsyncExtended:
                 counter[0] += 1
                 if counter[0] == 1:
                     return "transformed"
-                return ctx.dest
+                return ctx.value
 
         value_registry = ActionTypeRegistry()
         value_registry.register(ActionNode("v", 10, AlwaysMatcher(), handler=StabilizeHandler()))
@@ -944,8 +945,8 @@ class TestEngineAsyncExtended:
 
         class OscillateHandler(AsyncActionHandler):
             async def execute(self, step, ctx):
-                if isinstance(ctx.dest, int):
-                    return ctx.dest + 1
+                if isinstance(ctx.value, int):
+                    return ctx.value + 1
                 return 0
 
         value_registry = ActionTypeRegistry()
@@ -969,7 +970,7 @@ class TestEngineAsyncExtended:
         )
 
         ctx = ExecutionContext(source={}, dest={}, engine=engine)
-        with pytest.raises(RecursionError):
+        with pytest.raises(LimitRecursionError):
             await engine.process_value_async(0, ctx)
 
     @pytest.mark.asyncio
@@ -982,7 +983,7 @@ class TestEngineAsyncExtended:
 
         class IdentityHandler(AsyncActionHandler):
             async def execute(self, step, ctx):
-                return ctx.dest
+                return ctx.value
 
         value_registry = ActionTypeRegistry()
         value_registry.register(ActionNode("id", 10, AlwaysMatcher(), handler=IdentityHandler()))

@@ -1,0 +1,292 @@
+# Migration from 1.x
+
+j-perm 2.0 keeps the JSON spec format, and most 1.x specs run unchanged. The breaking changes are concentrated in engine construction (`EngineBuilder` replaces the factory keywords), JMESPath (now a plugin), the text syntax (braces instead of indentation), and a set of semantic fixes where 1.x silently did the wrong thing. This page lists every change found by comparing 1.x (1.17) and 2.0 on the same inputs, with how to migrate.
+
+- [Checklist](#checklist)
+- [Finding what to change](#finding-what-to-change)
+- [Engine construction](#engine-construction)
+- [JMESPath moved to a plugin](#jmespath-moved-to-a-plugin)
+- [Text syntax](#text-syntax)
+- [Semantics that changed](#semantics-that-changed)
+- [Functions, errors and strictness](#functions-errors-and-strictness)
+- [Errors and logging](#errors-and-logging)
+- [Low-level API (custom handlers)](#low-level-api-custom-handlers)
+- [Plugins](#plugins)
+- [New in 2.0 (non-breaking)](#new-in-20-non-breaking)
+
+## Checklist
+
+| If your code… | Do this |
+|---|---|
+| passes limit keywords to `build_default_engine(...)` (`regex_timeout=`, `max_operations=`, `value_max_depth=`, …) | Move them into `limits=Limits(run={…}, ops={…})`: `max_operations`, `max_function_recursion_depth` and `value_max_depth` go to `run`, every other limit to `ops`. See [Security-and-Limits](Security-and-Limits#limits). |
+| passes `specials=` / `jmes_options=` | `constructs=` / `.use(JmesPathPlugin(options=...))`. |
+| imports `j_perm.factory` | Import from `j_perm` (the module is now `j_perm.builder`). |
+| uses `${?…}` JMESPath templates | Install the `j-perm-jmespath` plugin, or rewrite as `${= …}` expressions. Without the plugin `${?…}` raises. |
+| imports `CORE_HANDLERS`, `STRING_HANDLERS`, `get_all_handlers` … from `j_perm.construct_groups` | Pass group names: `EngineBuilder(constructs=["refs", "strings"])`. See [Engine construction](#engine-construction). |
+| uses `try` / `on_failure` to catch sandbox denials, limits or namespace errors | They are no longer caught (`FATAL_ERRORS`). Handle them in the host. |
+| uses `$return` or the error in `on_failure`, or relies on it writing to the caller's dest | `on_failure` now runs like an `except` inside the function. See [below](#functions-errors-and-strictness). |
+| calls a function as a step (`f()`, `{"$func": …}`) to get its value | Assign it: `/x = f()`. A step call discards the value. |
+| builds a pointer from a nested template, `${/a/${/k}}`, and expects the text | It now reads the pointer. Use `"/a/${/k}"` for the text. |
+| has extra or misspelled keys in core operations | Remove them: unknown keys raise `ValueError`. |
+| uses the text functions `lslice(…)` or `regex_*(pattern, string, …)` | `slice(…)` for lists and strings; `regex_*(string, pattern, …)`. |
+| writes text specs with `:` and indentation | Use braces `{ … }`, and `;` or newlines between statements. |
+| uses the text statement `op "name"(key: value, …) { … }` | Write the operation as a JSON object statement: `{"op": "name", "key": value, "do": ["…text…"]}`. See [Text syntax](#text-syntax). |
+| has `${…}` placeholders with operators, such as `${/age >= 18}`, that silently gave `null` | They raise `ValueError` with a hint now; write `${= $(/age) >= 18}`. |
+| relies on `??` treating `0`, `""` or `false` as missing | Use `or` (`$or`) for "first truthy". |
+| writes through `_:/…` or `&:/…` | Write to `/…` or `@:/…` (dest). |
+| catches `ValueError` / `RuntimeError` / `RecursionError` / `TimeoutError` for limits | Catch `LimitExceededError`: limit errors are no longer built-in exceptions. (`KeyError` for missing paths still works: `PathNotFoundError` is a `KeyError`.) |
+| catches `ValueError` for text-syntax parse errors | Catch `TextSyntaxError` (or `SyntaxError`). |
+| relies on failures being logged by j-perm at `ERROR` | Log them yourself (2.0 logs at `DEBUG` only). |
+| wrote value-pipeline handlers that read or write `ctx.dest` | Use `ctx.value`. |
+| uses `install_sql(engine, …)` / `install_sql_write(engine, …)` | `EngineBuilder().use(SqlPlugin(executor, …))` / `.use(SqlWritePlugin(executor, …))`, same arguments. |
+
+## Finding what to change
+
+A migration is mostly mechanical, so it is a good job for a coding agent: point it at this page and let it go through the [Checklist](#checklist) row by row. These searches find the places to look at in a project (run them over the Python code and over wherever specs are stored — JSON, YAML, text files):
+
+```bash
+grep -rnE 'build_default_engine\([^)]*[a-z_]+=|j_perm\.factory' .              # engine construction
+grep -rnE 'jmes_options|specials=|CORE_HANDLERS|STRING_HANDLERS|get_all_handlers' .  # removed keywords / handler maps
+grep -rnF '${?' .                                                             # ${? …} JMESPath templates
+grep -rnE ':[[:space:]]*$' --include='*.jperm' .                              # indented text blocks (adjust the file pattern)
+grep -rnE '\bop "' .                                                          # op "name"(…) text statements
+grep -rnE '\blslice\(|\bregex_(match|search|findall|replace|split)\(' .       # renamed / reordered text functions
+grep -rnE 'on_failure|"\$func"' .                                             # function semantics
+grep -rnE '\$\{[^}]*\$\{' .                                                   # nested templates ${/a/${/k}}
+grep -rnF '??' .                                                              # ?? is null-coalesce now
+grep -rnE 'install_sql|except \(?(ValueError|RuntimeError|RecursionError|TimeoutError)' .  # SQL wiring; catching limits
+grep -rnE '(_|&):/' .                                                         # writes through source / args pointers
+```
+
+Then run the project's tests: the changes that cannot be found by a search (strict keys, `FATAL_ERRORS` no longer caught, a step call discarding its value) fail loudly with a `ValueError` or `TypeError` that names the problem, instead of producing different data.
+
+## Engine construction
+
+1.x configured everything through keywords of `build_default_engine`. 2.0 has an explicit builder. `build_default_engine(**kw)` is now just `EngineBuilder(**kw).build()`, so it accepts only the builder's keywords: `limits`, `casters`, `core`, `constructs`, `text_syntax`, `data`, `trace_logging`, `trace_repr_max`.
+
+<!-- no-verify -->
+```python
+# 1.x
+engine = build_default_engine(regex_timeout=1.0, max_operations=50_000, value_max_depth=20,
+                              specials={"$custom": fn},
+                              jmes_options=jmespath.Options(custom_functions=MyFunctions()))
+```
+
+```python
+# 2.0
+import jmespath
+from j_perm import EngineBuilder, Limits
+from j_perm_jmespath import JmesPathPlugin, BuiltinFunctions
+
+class MyFunctions(BuiltinFunctions):
+    @jmespath.functions.signature({"types": ["string"]})
+    def _func_shout(self, s):
+        return s.upper()
+
+def fn(node, ctx):
+    return "custom"
+
+engine = (EngineBuilder(limits=Limits(ops={'regex_timeout': 1.0}, run={'max_operations': 50_000, 'value_max_depth': 20}),
+                        constructs={"$custom": fn})       # replaces the whole construct table, as specials= did
+          .use(JmesPathPlugin(options=jmespath.Options(custom_functions=MyFunctions())))
+          .build())
+engine.apply({"/n": "${?shout(source.name)}"}, source={"name": "ada"}, dest={})   # {'n': 'ADA'}
+```
+
+An old keyword fails loudly instead of being ignored:
+
+```python
+build_default_engine(regex_timeout=1.0)
+# TypeError: EngineBuilder.__init__() got an unexpected keyword argument 'regex_timeout'
+```
+
+- Every former limit keyword is a field of `Limits` with the same name, in the group `run` or `ops`. Defaults are unchanged except `max_function_recursion_depth`, which is now **50** (was 100). See [Security-and-Limits](Security-and-Limits).
+- To add one construct without replacing the table, use `EngineBuilder().add_construct("$custom", fn)`.
+- The handler maps of `j_perm.construct_groups` (`CORE_HANDLERS`, `LOGICAL_HANDLERS`, `COMPARISON_HANDLERS`, `MATH_HANDLERS`, `STRING_HANDLERS`, `REGEX_HANDLERS`, `COLLECTION_HANDLERS`, `ALL_HANDLERS_NO_CAST`, `get_all_handlers`, `get_all_handlers_with_limits`) are gone. To install only some built-ins, pass names: `EngineBuilder(constructs=["refs", "logic", "$str_*", "$len"])` — groups from `j_perm.CONSTRUCT_GROUPS` (`refs`, `eval`, `logic`, `math`, `strings`, `regex`, `collections`), construct names and patterns. Unlike the old maps, these built-ins get the builder's limits and their async twins. A name that matches nothing raises `ValueError`. See [Engine-and-Builder](Engine-and-Builder#choosing-the-constructs).
+- `j_perm.factory` no longer exists: `import j_perm.factory` raises `ImportError`. Everything it exported is importable from `j_perm`.
+- Engines assembled by hand (`Engine(...)` with your own pipelines) still work. The helpers `j_perm.text.register_text_stage` and `build_default_shorthand_stages` were removed: register `StageNode(..., ParseTextStage(), TextStageMatcher())` and the shorthand stage classes yourself, as shown in [Engine-and-Builder](Engine-and-Builder#engines-without-the-builder). `Engine.__init__` gained the optional keywords `literal_data`, `namespaces` and `restrictions`; the default of `max_function_recursion_depth` is now 50. See [Engine-and-Builder](Engine-and-Builder).
+
+## JMESPath moved to a plugin
+
+The core no longer depends on `jmespath`. Without the plugin, a `${?…}` template raises a `ValueError` that tells you to install it, so a forgotten plugin cannot go unnoticed:
+
+```python
+build_default_engine().apply({"/x": "${?source.a}"}, source={"a": 1}, dest={})
+# ValueError: '${? …}' templates need the JMESPath plugin: pip install j-perm-jmespath; EngineBuilder().use(JmesPathPlugin())
+```
+
+Two ways to migrate:
+
+1. Install `j-perm-jmespath` and `.use(JmesPathPlugin())`. Queries keep the 1.x syntax (`source.`, `dest.`, `args.`, `temp.` roots). See [Plugin-JMESPath](Plugin-JMESPath).
+2. Rewrite as core expressions, which the test suite did:
+
+| 1.x | 2.0 core |
+|---|---|
+| `"${?args.item.age >= `18`}"` | `"${= $(&:/item/age) >= 18}"` |
+| `"${?subtract(dest.base, dest.disc)}"` | `"${= $(@:/base) - $(@:/disc)}"` |
+| `"${?add(dest.total, args.order.total)}"` | `"${= $(@:/total) + $(&:/order/total)}"` |
+| `"${?temp.value}"` | `"${!:/value}"` |
+| `"${int:${?subtract(`100`, `30`)}}"` | `"${int:= 100 - 30}"` |
+
+`${= …}` (an expression in the [Text-Syntax](Text-Syntax) language) is new in 2.0. In 1.x it evaluated to `None`.
+
+## Text syntax
+
+Blocks use braces. Indentation blocks with `:` were removed, and statements are separated by newlines or `;`.
+
+```
+# 1.x
+if $(/x) == 1:
+    /a = 1
+elif $(/x) == 2:
+    /a = 2
+else:
+    /a = 3
+
+# 2.0
+if $(/x) == 1 { /a = 1 } elif $(/x) == 2 { /a = 2 } else { /a = 3 }
+```
+
+The generic operation statement `op "name"(args) { … }` was removed. Any operation, including ones from plugins that have no text form, is written as a JSON object statement; strings in its step lists are parsed as text again:
+
+```
+# 1.x
+op "custom"(x: 1) {
+    /a = 2
+}
+
+# 2.0
+{"op": "custom", "x": 1, "do": ["/a = 2"]}
+```
+
+`op` is an ordinary name now, so `op "custom"(…)` fails with `TextSyntaxError: unexpected '"custom"'; expected '('`.
+
+Old indented text fails with `TextSyntaxError` (also a `SyntaxError`) whose message ends with the hint `blocks use braces, not indentation: ...`. `??` in text now maps to `$coalesce` (see below). The full grammar is on [Text-Syntax](Text-Syntax).
+
+## Semantics that changed
+
+Each row was checked by running the same input on 1.17 and 2.0.
+
+| Area | 1.x | 2.0 |
+|---|---|---|
+| `??` in text, with `/a` = `0` / `""` / `false` | `$or`: `5` | null-coalesce `$coalesce`: `0` / `""` / `false` |
+| `??` with `/a` missing | `KeyError` | `5` |
+| `{"$coalesce": [...]}` | not a construct (copied as data) | first non-null value |
+| `null` / booleans spliced into a template, `"v=${/x}"` | `v=None`, `v=True` | `v=null`, `v=true` (JSON spelling, like dicts and lists) |
+| `$unique`, `distinct` on dicts and lists | unhashable items always kept | compared by value (`[[1],[1],[2]]` → `[[1],[2]]`; key order ignored) |
+| `bool` caster (`${bool:/x}`, `$cast`) | `bool(int(x))`: `"false"` → `ValueError`, `"0"` → `False` | strings are parsed: `true`/`yes`/`on`/`1` → `True`, `false`/`no`/`off`/`0`/`""` → `False` (case-insensitive), any other string → `ValueError`; non-strings use `bool(x)` |
+| `{"$sort": {"$ref": "/a"}}` (and the other collection constructs) | `[]` | the argument is evaluated: sorted list |
+| Unknown key in an options dict, `{"$sort": {"in": […]}}` | silently `[]` | `ValueError: $sort: unknown key 'in' (allowed: array, key, reverse)` |
+| Writing or deleting through `_:/x` / `&:/x` | wrote to **dest** | `NamespaceError: namespace 'source' is read-only` |
+| `${word:/x}` with an unknown namespace | `None` | `NamespaceError: unknown namespace 'word'` |
+| Function recursion | Python `RecursionError` at depth 100 | `LimitRecursionError` at depth 50 |
+| `$pow` / arithmetic limit violations | `ValueError` | `LimitValueError` |
+| Defaults and fallbacks (`$default`, `default`, `ignore_missing`) | could swallow any error | never swallow `FATAL_ERRORS` (sandbox denials, limits, namespace errors) |
+| Nested template `"${/user/${/key}}"` | the text `"/user/name"` | the value at `/user/name` |
+| Text functions | `lslice(list, …)`, `slice(string, …)`; `regex_match(pattern, string)` … | `slice(x, …)` for strings and lists; `regex_match(string, pattern)` … (string first, like `replace`, `split`) |
+
+Namespaces with word prefixes (`dest:/`, `source:/`, …) are new in 2.0. A pointer that **starts** with `word:/` is now parsed as a namespace reference: in 1.x, `{"$ref": "foo:/x"}` read the key `"foo:"` of the source, in 2.0 it raises `NamespaceError: unknown namespace 'foo'`, and `${dest:/q}` reads the dest instead of returning `None`. Colons later in a pointer (`/a:b`) are unaffected. See [Pointers-and-Namespaces](Pointers-and-Namespaces).
+
+The default evaluation mode is still *expand* (values produced at run time are processed again, as in 1.x). The one-pass *literal* mode is new and opt-in. See [Evaluation-Modes](Evaluation-Modes).
+
+## Functions, errors and strictness
+
+**Fatal errors are not caught.** `AccessDeniedError`, `LimitExceededError` (and its subclasses such as `LimitRecursionError`) and `NamespaceError` — `j_perm.FATAL_ERRORS` — pass through `op: try` and a function's `on_failure`. In 1.x, `try` caught a `RecursionError` like any other error. A `finally` block still runs; `$raise`, `ValueError`, missing paths and other plain errors are caught as before.
+
+```python
+build_default_engine(limits=Limits(run={'max_function_recursion_depth': 5})).apply(
+    {"op": "try", "do": [{"$def": "l", "params": [], "body": [{"$func": "l"}]}, {"$func": "l"}],
+     "except": [{"/c": "${&:/_error_type}"}]}, source={}, dest={})
+# LimitRecursionError: Function recursion depth (6) exceeded maximum (5)
+```
+
+**`on_failure` is an `except` inside the function.** It runs in a fresh call frame derived from the caller (the caller's sandbox applies) with the same `context` as the body, sees the parameters plus `&:/_error_type` and `&:/_error_message`, and its `$return` (or, without one, its frame's dest) is the function's result. In 1.x it wrote into the caller's dest whatever the `context`, had no error details, and `$return` inside it failed.
+
+**A call used as a step discards the value.** `{"$func": "f"}` as a step (text: `f()`) is a procedure call: with `context: "copy"` (default) the function's changes are applied when it finishes without an error, `"shared"` writes in place, `"new"` changes nothing. In 1.x the call's result replaced the whole dest:
+
+```python
+build_default_engine().apply([{"/a": 1}, {"$def": "f", "params": [], "body": [{"$return": 5}]},
+                              {"$func": "f"}], source={}, dest={})
+# {'a': 1}           (1.x: 5)
+```
+
+**Core operations reject unknown keys.** `{"op": "set", "path": "/a", "value": 1, "bogus": 2}` raises `ValueError: set: unknown key 'bogus' (allowed: create, extend, path, value)`, at run and at compile time (1.x ignored the key). The allowed keys are `j_perm.builder.CORE_OP_KEYS`. `if` accepts `do` as an alias of `then`.
+
+```python
+build_default_engine().apply({"op": "set", "path": "/a", "value": 1, "bogus": 2}, source={}, dest={})
+# ValueError: set: unknown key 'bogus' (allowed: create, extend, path, value)
+```
+
+**Nested templates compose a pointer.** `${/user/${/key}}` reads `/user/<value of /key>`; a whole-placeholder inner such as `${int:${&:/x}}` is resolved as a value. `${= …}` cannot be nested inside another placeholder. See [Templates](Templates#nested-placeholders).
+
+**Text functions.** `slice(x, start, end, step)` works on strings and lists (it compiles to `$slice`, which now accepts strings); `lslice` is gone (it is now just an undefined function name). The regex functions take the string first: `regex_match(s, pattern)`, `regex_search(s, pattern)`, `regex_findall(s, pattern)`, `regex_groups(s, pattern, named: true)`, `regex_replace(s, pattern, replacement, count:, flags:)`. The JSON `$regex_*` constructs are unchanged.
+
+## Errors and logging
+
+Most new error classes also derive from the built-in that 1.x raised (`PathNotFoundError` is a `KeyError`, `UnknownStepError` a `ValueError`). Two do not: limit errors are a branch of their own, and text parse errors are a `SyntaxError`:
+
+| Situation | 1.x | 2.0 |
+|---|---|---|
+| Missing path | `KeyError('nope')` | `PathNotFoundError("path '/nope' not found: no key 'nope'")`, a `KeyError` and an `IndexError` |
+| Unknown operation | `ValueError` | `UnknownStepError` (a `ValueError`) with "did you mean 'set'?" |
+| Limits | `ValueError` / `RuntimeError` / `RecursionError` / `TimeoutError` | `LimitValueError` / `LimitRuntimeError` / `LimitRecursionError` / `LimitTimeoutError`, subclasses of `LimitExceededError` only — **not** of the built-ins |
+| `$raise` | `JPermError` | `JPermError` |
+| Text syntax | plain `ValueError` ("Parse failed") | `TextSyntaxError` (a `SyntaxError`, **not** a `ValueError`) with line, column and expected tokens |
+
+```python
+try:
+    build_default_engine(limits=Limits(ops={'pow_max_exponent': 10})).apply(
+        {"/x": {"$pow": [2, 20]}}, source={}, dest={})
+except LimitExceededError as e:  # 1.x code caught ValueError here (from j_perm import LimitExceededError)
+    print(type(e).__name__)       # LimitValueError
+```
+
+**Logging.** 1.x logged every failed run (`j-perm execution failed …`) through `logging`, so failures appeared on stderr even when your code handled them. 2.0 logs failures only at `DEBUG` on the `j_perm` logger and attaches the language call stack to the exception instead (`exc.j_perm_stack`, plus a traceback note). If you relied on that log line, log the exception yourself. See [Errors-and-Debugging](Errors-and-Debugging).
+
+**Operation counting.** The operation counter is now one counter per run, shared by every copy of the context. Steps run inside functions called from expressions (`{"$func": …}` in a value, `$map` bodies) count towards `max_operations`, so specs close to the limit may hit it earlier. Value evaluation itself is not counted (in 1.x, nested constructs could count as operations): `{"/x": {"$add": [1, {"$mul": [2, {"$add": [3, 4]}]}]}}` exceeds `max_operations=3` on 1.x and passes on 2.0.
+
+## Low-level API (custom handlers)
+
+These matter only if you wrote handlers, pipelines or drove contexts yourself.
+
+- **Value-pipeline handlers use `ctx.value`.** In 1.x a handler in the value pipeline (or any value-style pipeline) received the current value in `ctx.dest` and returned the new one. In 2.0 the value is in `ctx.value`, and `ctx.dest` is always the real document. The step argument is still the value being processed.
+
+  ```python
+  class Inc(ActionHandler):
+      def execute(self, step, ctx):
+          return ctx.value + 1          # 1.x: ctx.dest + 1
+  ```
+
+- **`Pipeline(builds=…)`.** A pipeline declares what it builds: `"dest"` (operations, the default) or `"value"`. After `engine.run_pipeline(name, spec, ctx)` on a value pipeline, read the result from `.value`, not `.dest`:
+
+  ```python
+  eng = EngineBuilder().add_pipeline("inc", Pipeline(registry=reg, builds="value",
+                                                     count_operations=False)).build()
+  ctx = eng.make_context(source={}, dest={})
+  ctx.value = 41
+  eng.run_pipeline("inc", [None], ctx).value      # 42
+  ```
+
+- **`RawValueSignal.handle(ctx)` sets `ctx.value`** (was `ctx.dest`).
+- **Module-level handler instances are gone.** `add_handler`, `sub_handler`, `mul_handler`, `pow_handler`, `concat_handler`, the `str_*` / `regex_*` instances, `map_handler` and `filter_handler` were built with default limits; build a handler with its factory (`make_add_handler(...)`, …) or register constructs through the builder. The alias `Stage` is gone: use `StageProcessor`.
+- **`ExecutionContext` is no longer a dataclass.** The constructor keywords are the same (`source`, `dest`, `engine`, `metadata`, `temp_read_only`, `temp`), but `dataclasses.fields()`, `dataclasses.replace()` and `asdict()` no longer work. Use `ctx.copy(...)`. Data is now stored in `ctx.frame` / `ctx.shared`, behind the same properties. See [Engine-and-Builder](Engine-and-Builder#executioncontext).
+- **Template matcher.** `TemplMatcher` now also matches strings that contain only escapes (`"$${x}"`). The result is unchanged (`"${x}"`).
+- **Fallbacks in your handlers** should re-raise `FATAL_ERRORS` before substituting a default, like the built-ins do. See [Extending](Extending#rules-for-plugin-authors).
+
+## Plugins
+
+- **`j-perm-sql`.** `install_sql(engine, executor, …)` and `install_sql_write(…)` were removed: use `EngineBuilder().use(SqlPlugin(executor, …))` / `.use(SqlWritePlugin(executor, …))` with the same arguments, which also wires the SQL text blocks, compilation and the `io` sandbox group. A coroutine-function executor selects the async handler, which needs `build_async()`. In the SQL text blocks, `in ($(/ids))` with a single data expression expands a list to one placeholder per item (`IN (?, ?, ?)`), as the JSON form does (a scalar gives `IN (?)`); several items, `in (1, $(/x))`, stay a literal list. See [Plugin-SQL](Plugin-SQL).
+- **`j-perm-jmespath`** is new: it holds everything `${?…}` did in 1.x. See [Plugin-JMESPath](Plugin-JMESPath).
+
+## New in 2.0 (non-breaking)
+
+For orientation, the main additions, none of which changes existing specs:
+
+- `EngineBuilder`, `.use()` plugins, `Limits` / `Limits.strict()`.
+- Namespaces (`dest:/`, `source:/`, host namespaces via `apply(namespaces=…)`, `op: namespace`). See [Pointers-and-Namespaces](Pointers-and-Namespaces).
+- Sandboxes (`$sandbox`, `apply(policy=…)`). See [Sandboxes](Sandboxes).
+- Literal evaluation mode (`data="literal"`, `$literal`). See [Evaluation-Modes](Evaluation-Modes).
+- `${= …}` expressions and `$coalesce`.
+- JSON objects as statements inside text specs (`{"/a": 1}; /b = 2`).
+- Braces inside `${= …}` and plugin placeholders such as `${? {a: x}}` (JMESPath multiselect hashes).
+- Exported error hierarchy and language call stacks. See [Errors-and-Debugging](Errors-and-Debugging).

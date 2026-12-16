@@ -5,6 +5,10 @@ Operates on the nodes produced by the generated standalone parser
 ``.children``; ``TerminalNode`` has ``.terminal_name`` / ``.token_value``.
 """
 
+from contextvars import ContextVar
+
+from .functions import TextFunctionError
+
 
 # ---- node accessors -------------------------------------------------------
 def is_nt(n):
@@ -49,13 +53,32 @@ def _unescape(raw):
 
 
 # ---- pointer detection ----------------------------------------------------
-def _is_pointer_literal(value):
-    return isinstance(value, str) and (
-        value.startswith("/") or value[:2] in ("@:", "&:", "!:", "_:")
-    )
+def _is_bare_pointer(node):
+    """``True`` if the expression *node* is just a POINTER token (``/x``,
+    ``dest:/x``), as opposed to a string literal or a computed value."""
+    while is_nt(node):
+        ch = kids(node)
+        if len(ch) != 1:
+            return False
+        node = ch[0]
+    return tname(node) == "POINTER"
 
 
 # ---- expression transform -------------------------------------------------
+def _missing_is_null(v):
+    """``$(/p)`` on the left of ``??``: a missing pointer counts as ``null``."""
+    if isinstance(v, dict) and set(v) == {"$ref"}:
+        return {"$ref": v["$ref"], "$default": None}
+    return v
+
+
+def _coalesce_items(v):
+    """Flatten ``a ?? b ?? c`` (left-assoc.) into one ``$coalesce`` list."""
+    if isinstance(v, dict) and set(v) == {"$coalesce"}:
+        return v["$coalesce"]
+    return [_missing_is_null(v)]
+
+
 def xv(n):
     """Transform an expression node into a j-perm value."""
     name = nt_name(n)
@@ -68,8 +91,8 @@ def xv(n):
 
     if name == "ternary":       # coalesce '?' expr ':' ternary
         return {"$if": xv(ch[0]), "$then": xv(ch[2]), "$else": xv(ch[4])}
-    if name == "coalesce":      # coalesce '??' orx
-        return {"$or": [xv(ch[0]), xv(ch[2])]}
+    if name == "coalesce":      # coalesce '??' orx  -- null-coalescing
+        return {"$coalesce": _coalesce_items(xv(ch[0])) + [_missing_is_null(xv(ch[2]))]}
     if name == "orx":
         return {"$or": [xv(ch[0]), xv(ch[2])]}
     if name == "andx":
@@ -171,6 +194,41 @@ def _args(node):
     return pos, nm
 
 
+def sandbox_rules(pos, nm, form, with_value=False):
+    """``sandbox(read: deny("secrets:/"), ops: allow("set"), [value])``.
+
+    Named arguments are rules: ``kind: allow(entries…)`` / ``deny(entries…)``
+    (or any expression giving ``{"allow": [...]}``).  Alternatively a single
+    positional expression gives the whole rule set.  The expression form
+    takes the value to evaluate as its last positional argument.
+    """
+    pos = list(pos)
+    value = pos.pop() if with_value and pos else None
+    if with_value and value is None:
+        raise ValueError(f"{form}: missing the value to evaluate")
+    if pos and nm:
+        raise ValueError(f"{form}: give the rules either as kind: allow/deny(...) "
+                         f"arguments or as one expression, not both")
+    if len(pos) > 1:
+        raise ValueError(f"{form}: too many positional arguments")
+    if pos:
+        return pos[0], value
+    rules = {}
+    for kind, rule in nm.items():
+        if isinstance(rule, dict) and set(rule) == {"$func", "args"} \
+                and rule["$func"] in ("allow", "deny"):
+            rule = {rule["$func"]: rule["args"]}
+        rules[kind] = rule
+    return rules, value
+
+
+def _arg_nodes(node):
+    """The expression nodes of the positional arguments in a non-empty `args`."""
+    items = _flatten_list(kids(node)[0], "arg_list", "arg")
+    return [kids(a)[0] for a in items
+            if not (len(kids(a)) == 3 and _is_term(kids(a)[1], ":"))]
+
+
 def _flatten_list(node, list_name, item_name):
     """Flatten left-recursive `L -> L sep item | item` into [item...]."""
     out = []
@@ -185,14 +243,19 @@ def _flatten_list(node, list_name, item_name):
     return out
 
 
-_STR1 = {"upper": "$str_upper", "lower": "$str_lower"}
+class TransformError(Exception):
+    """A well-formed parse that is still invalid (e.g. a call's arguments).
+    :func:`j_perm.text.parse_text` turns it into a located TextSyntaxError."""
 
-# Single-argument collection / value / math functions: name(x) → {"$name": x}
-_VAL1 = {
-    "len": "$len", "keys": "$keys", "values": "$values", "items": "$items",
-    "reverse": "$reverse", "type": "$type", "sum": "$sum", "avg": "$avg",
-    "abs": "$abs", "floor": "$floor", "ceil": "$ceil",
-}
+    def __init__(self, msg: str, node=None) -> None:
+        super().__init__(msg)
+        pos = getattr(node, "position", None)
+        self.line = getattr(pos, "line", None)
+        self.col = getattr(pos, "col", None)
+
+
+#: the table of text functions of the parse in progress (set by parse_text)
+_FUNCTIONS: ContextVar = ContextVar("j_perm_text_functions", default=None)
 
 
 def _call(ch):
@@ -200,107 +263,17 @@ def _call(ch):
         return {"$raw": xv(ch[2])}
     name = tval(ch[0])
     pos, nm = _args(ch[2])
-    if name in ("int", "float", "bool", "str"):
-        return {"$cast": {"value": pos[0], "type": name}}
-    if name in _STR1:
-        return {_STR1[name]: pos[0]}
-    if name in ("strip", "lstrip", "rstrip"):
-        key = {"strip": "$str_strip", "lstrip": "$str_lstrip", "rstrip": "$str_rstrip"}[name]
-        if len(pos) == 1:
-            return {key: pos[0]}
-        return {key: {"string": pos[0], "chars": pos[1]}}
-    if name == "split":
-        d = {"string": pos[0], "delimiter": pos[1]}
-        if "maxsplit" in nm:
-            d["maxsplit"] = nm["maxsplit"]
-        return {"$str_split": d}
-    if name == "join":
-        return {"$str_join": {"array": pos[0], "separator": pos[1]}}
-    if name == "replace":
-        d = {"string": pos[0], "old": pos[1], "new": pos[2]}
-        if "count" in nm:
-            d["count"] = nm["count"]
-        return {"$str_replace": d}
-    if name in ("contains", "startswith", "endswith"):
-        key = {"contains": "$str_contains", "startswith": "$str_startswith",
-               "endswith": "$str_endswith"}[name]
-        sub = {"contains": "substring", "startswith": "prefix", "endswith": "suffix"}[name]
-        return {key: {"string": pos[0], sub: pos[1]}}
-    if name == "round":
-        if len(pos) == 1 and not nm:
-            return {"$round": pos[0]}
-        d = {"value": pos[0]}
-        if len(pos) > 1:
-            d["ndigits"] = pos[1]
-        if "mode" in nm:
-            d["mode"] = nm["mode"]
-        return {"$round": d}
-    if name == "slice":
-        d = {"string": pos[0]}
-        if len(pos) > 1:
-            d["start"] = pos[1]
-        if len(pos) > 2:
-            d["end"] = pos[2]
-        return {"$str_slice": d}
-    if name in ("regex_match", "regex_search", "regex_findall", "regex_groups"):
-        d = {"pattern": pos[0], "string": pos[1]}
-        if "flags" in nm:
-            d["flags"] = nm["flags"]
-        if name == "regex_groups" and "named" in nm:
-            d["named"] = nm["named"]
-        return {"$" + name: d}
-    if name == "regex_replace":
-        d = {"pattern": pos[0], "replacement": pos[1], "string": pos[2]}
-        if "count" in nm:
-            d["count"] = nm["count"]
-        if "flags" in nm:
-            d["flags"] = nm["flags"]
-        return {"$regex_replace": d}
-    if name in _VAL1:
-        return {_VAL1[name]: pos[0]}
-    if name in ("sort", "unique", "min", "max"):
-        key = "$" + name
-        if len(pos) == 1 and not nm:
-            return {key: pos[0]}
-        d = {"array": pos[0]}
-        if "key" in nm:
-            d["key"] = nm["key"]
-        if name == "sort" and "reverse" in nm:
-            d["reverse"] = nm["reverse"]
-        return {key: d}
-    if name == "lslice":
-        d = {"array": pos[0]}
-        if len(pos) > 1:
-            d["start"] = pos[1]
-        if len(pos) > 2:
-            d["end"] = pos[2]
-        if len(pos) > 3:
-            d["step"] = pos[3]
-        return {"$slice": d}
-    if name == "flatten":
-        if len(pos) == 1 and not nm:
-            return {"$flatten": pos[0]}
-        d = {"array": pos[0]}
-        if "depth" in nm:
-            d["depth"] = nm["depth"]
-        return {"$flatten": d}
-    if name == "map":
-        d = {"in": pos[0], "expr": pos[1]}
-        if "as" in nm:
-            d["as"] = nm["as"]
-        return {"$map": d}
-    if name == "filter":
-        d = {"in": pos[0], "cond": pos[1]}
-        if "as" in nm:
-            d["as"] = nm["as"]
-        return {"$filter": d}
-    if name == "ref":
-        d = {"$ref": pos[0]}
-        if "default" in nm:
-            d["$default"] = nm["default"]
-        return d
-    # default: user function
-    return {"$func": name, "args": pos}
+    fn = _FUNCTIONS.get().get(name)     # set by parse_text / parse_expr
+    if fn is None:                       # a user function: positional only
+        if nm:
+            raise TransformError(
+                f"{name}(): function calls take positional arguments only "
+                f"(got {', '.join(sorted(nm))}:)", ch[0])
+        return {"$func": name, "args": pos}
+    try:
+        return fn(pos, nm)
+    except TextFunctionError as exc:
+        raise TransformError(str(exc), ch[0]) from None
 
 
 def _list(ch):
@@ -311,10 +284,10 @@ def _list(ch):
 
 
 def _dict(ch):
-    pairs = kids(ch[1])  # pairs node children
-    if not pairs:        # '{' <empty> '}'
+    # pairs -> nls | nls pair_list nls | nls pair_list ',' nls
+    plist = next((c for c in kids(ch[1]) if is_nt(c) and nt_name(c) == "pair_list"), None)
+    if plist is None:    # '{' <empty> '}'
         return {}
-    plist = pairs[0]  # pair_list
     out = {}
     for p in _flatten_list(plist, "pair_list", "pair"):
         pch = kids(p)
@@ -343,30 +316,21 @@ def xblock(node):
 
 
 def _collect_stmts(node):
-    """stmts -> stmt seps_opt | stmts stmt seps_opt  =>  [stmt nodes]."""
+    """stmts / stmt_head (see the grammar)  =>  [stmt / bstmt nodes] in order."""
     out = []
     def rec(n):
         for c in kids(n):
-            if is_nt(c) and nt_name(c) == "stmts":
+            if is_nt(c) and nt_name(c) in ("stmts", "stmt_head"):
                 rec(c)
-            elif is_nt(c) and nt_name(c) == "stmt":
+            elif is_nt(c) and nt_name(c) in ("stmt", "bstmt"):
                 out.append(c)
     rec(node)
     return out
 
 
 def xsuite(node):
-    """suite -> list of op-dicts."""
-    ch = kids(node)
-    if _is_term(ch[0], ":") and len(ch) == 2:    # ':' stmt
-        return xstmt(ch[1])
-    if _is_term(ch[0], ":"):                       # ':' NEWLINE INDENT block DEDENT
-        for c in ch:
-            if is_nt(c) and nt_name(c) == "block":
-                return xblock(c)
-        return []  # pragma: no cover
-    # '{' block '}'
-    return xblock(ch[1])
+    """suite -> '{' block '}'  =>  list of op-dicts."""
+    return xblock(kids(node)[1])
 
 
 def xstmt(node):
@@ -456,7 +420,7 @@ def _foreach(ch):
     var = tval(ch[1])
     src = xv(ch[3])
     d = {"op": "foreach", "as": var}
-    if _is_pointer_literal(src):
+    if _is_bare_pointer(ch[3]):
         d["in"] = src
     else:
         d["in_value"] = src
@@ -474,8 +438,8 @@ def _while(ch):
 
 
 def _dowhile(ch):
-    # 'do' suite 'while' expr
-    return {"op": "while", "cond": xv(ch[3]), "do": xsuite(ch[1]), "do_while": True}
+    # 'do' suite [seps] 'while' expr
+    return {"op": "while", "cond": xv(ch[-1]), "do": xsuite(ch[1]), "do_while": True}
 
 
 def _try(ch):
@@ -483,9 +447,9 @@ def _try(ch):
     exc = ch[2]
     fin = ch[3]
     if kids(exc):
-        d["except"] = xsuite(kids(exc)[1])
+        d["except"] = xsuite(kids(exc)[-1])     # [seps] 'except' suite
     if kids(fin):
-        d["finally"] = xsuite(kids(fin)[1])
+        d["finally"] = xsuite(kids(fin)[-1])    # [seps] 'finally' suite
     return d
 
 
@@ -500,7 +464,7 @@ def _def(ch):
     d["body"] = xsuite(ch[6])
     failopt = ch[7]
     if kids(failopt):
-        d["on_failure"] = xsuite(kids(failopt)[1])
+        d["on_failure"] = xsuite(kids(failopt)[-1])  # [seps] 'on_failure' suite
     return d
 
 
@@ -531,16 +495,6 @@ def _exec(ch):
     return {"op": "exec", "actions": xsuite(ch[1])}
 
 
-def _op(ch):
-    # 'op' STRING '(' args ')' [suite]
-    opname = _unescape(tval(ch[1]))
-    pos, nm = _args(ch[3])
-    d = {"op": opname, **nm}
-    if len(ch) >= 6:
-        d["do"] = xsuite(ch[5])
-    return d
-
-
 def _opfn(ch):
     # POINTER '=' opfn '(' args ')'  where opfn -> 'serialize'|'deserialize'|...
     dst = tval(ch[0])
@@ -549,7 +503,7 @@ def _opfn(ch):
     d = {"op": opname, "path": dst, **nm}
     if pos:
         src = pos[0]
-        if _is_pointer_literal(src):
+        if _is_bare_pointer(_arg_nodes(ch[4])[0]):
             d["from"] = src
         else:
             d["value"] = src
@@ -566,7 +520,13 @@ _STMT = {
     "tryst": _try, "defst": _def, "returnst": _return, "raisest": _raise,
     "breakst": lambda ch: {"$break": None}, "continuest": lambda ch: {"$continue": None},
     "exitst": lambda ch: {"$exit": None},
-    "execst": _exec, "opst": _op, "opfnst": _opfn, "callstmt": _callstmt,
+    "execst": _exec, "execblk": _exec, "opfnst": _opfn, "callstmt": _callstmt,
+    "literalst": lambda ch: {"$literal": xsuite(ch[1])},
+    "sandboxst": lambda ch: {"$sandbox": sandbox_rules(*_args(ch[2]), "sandbox(...) { }")[0],
+                             "do": xsuite(ch[4])},
+    "jsonst": lambda ch: xv(ch[0]),
+    "namespacest": lambda ch: {"op": "namespace", "name": tval(ch[1]),
+                               **({"value": xv(ch[3])} if len(ch) == 4 else {})},
 }
 
 
@@ -574,3 +534,8 @@ def transform(tree):
     """program -> list of op-dicts."""
     block = kids(tree)[0]
     return xblock(block)
+
+
+def transform_expr(tree):
+    """program -> EXPR_MODE nls expr nls  =>  a single j-perm value."""
+    return xv(kids(tree)[2])

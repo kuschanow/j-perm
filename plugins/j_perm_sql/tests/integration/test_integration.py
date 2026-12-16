@@ -1,14 +1,13 @@
 """End-to-end integration tests through engine.apply / apply_async."""
 import pytest
-from j_perm import build_default_engine, build_default_async_engine
+from j_perm import EngineBuilder, build_default_engine, build_default_async_engine
 
-from j_perm_sql import RenderOptions, install_sql
+from j_perm_sql import RenderOptions, SqlPlugin
 
 
 def _engine(**kw):
-    engine = build_default_engine()
     calls = []
-    install_sql(engine, lambda sql, params: calls.append((sql, params)) or [{"ok": True}], **kw)
+    engine = EngineBuilder().use(SqlPlugin(lambda sql, params: calls.append((sql, params)) or [{"ok": True}], **kw)).build()
     return engine, calls
 
 
@@ -94,14 +93,13 @@ class TestComplexQuery:
 class TestAsyncIntegration:
     @pytest.mark.asyncio
     async def test_async_executor(self):
-        engine = build_default_engine()
         calls = []
 
         async def executor(sql, params):
             calls.append((sql, params))
             return [{"n": 1}]
 
-        install_sql(engine, executor, paramstyle="format")
+        engine = EngineBuilder().use(SqlPlugin(executor, paramstyle="format")).build()
         out = await engine.apply_async(
             {"op": "sql", "to": "/rows", "query": {"$select": {
                 "from": {"table": "t"},
@@ -117,14 +115,13 @@ class TestAsyncIntegration:
         """On the async engine the value pipeline is async; an embedded ``$ref``
         inside a ``$val`` must resolve via the restart protocol (no leaked
         coroutine), including inside an async ``foreach`` body."""
-        engine = build_default_async_engine()
         calls = []
 
         async def executor(sql, params):
             calls.append((sql, list(params)))
             return [{"id": params[0]}]
 
-        install_sql(engine, executor)
+        engine = EngineBuilder().use(SqlPlugin(executor)).build_async()
         query = {"$select": {
             "columns": [{"$col": {"name": "id"}}],
             "from": {"table": "u"},
@@ -140,12 +137,11 @@ class TestAsyncIntegration:
 
     @pytest.mark.asyncio
     async def test_async_engine_parallel_foreach(self):
-        engine = build_default_async_engine()
 
         async def executor(sql, params):
             return [{"id": params[0]}]
 
-        install_sql(engine, executor)
+        engine = EngineBuilder().use(SqlPlugin(executor)).build_async()
         query = {"$select": {
             "columns": [{"$col": {"name": "id"}}],
             "from": {"table": "u"},

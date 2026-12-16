@@ -10,11 +10,13 @@
 
 from __future__ import annotations
 
+from ..errors import FATAL_ERRORS, LimitRecursionError, python_stack_exhausted
+
 import inspect
 from typing import Any
 
-from ..core import AsyncActionHandler, CompiledSpec, ExecutionContext
-from .function import DefHandler, CallHandler, RaiseHandler, ReturnHandler, JPermError
+from ..core import AsyncActionHandler, catching, CompiledSpec, ExecutionContext
+from .function import CALLERS_KEY, _STEP_KEEP, _caller, _context_args, _error_args, DefHandler, CallHandler, RaiseHandler, ReturnHandler, JPermError
 from .signals import ReturnSignal, ExitSignal
 
 
@@ -29,52 +31,43 @@ class AsyncDefHandler(DefHandler, AsyncActionHandler):
         return_path = step.get("return")
         on_failure = step.get("on_failure", None)
         context = step.get("context", "copy")
+        copy_args = _context_args(context, function_name)
 
-        async def function(*args):
+        async def run(actions: Any, compiled: Any, args: tuple, extra: dict, as_step: bool) -> Any:
+            ctx_copy = _caller(ctx).copy(
+                new_temp_read_only={**dict(zip(params, args)), **extra},
+                new_call=True, **copy_args)
+            try:
+                if compiled is not None:
+                    result = await compiled.run_async(ctx_copy)
+                else:
+                    result = await ctx.engine.apply_to_context_async(actions, ctx_copy)
+            except ReturnSignal as e:
+                result = e.value
+                returned = True
+            else:
+                returned = False
+            if as_step:
+                return _STEP_KEEP if context == "new" else ctx_copy.dest
+            if return_path and not returned:
+                return ctx.engine.processor.get(return_path, ctx.copy(new_source=result))
+            return result
+
+        async def function(*args, as_step: bool = False):
             if len(args) != len(params):
                 raise ValueError(
                     f"Expected {len(params)} arguments, got {len(args)} for function '{function_name}'")
             try:
-                call_ctx = ctx.metadata.get('_current_call_ctx', ctx)
-
-                copy_args = {}
-                if context == "new":
-                    copy_args = {"new_dest": {}}
-                elif context == "shared":
-                    copy_args = {}
-                elif context == "copy":
-                    copy_args = {"deepcopy_dest": True}
-                else:
-                    raise ValueError(
-                        f"Invalid context option '{context}' in function definition '{function_name}'")
-
-                ctx_copy = call_ctx.copy(
-                    new_temp_read_only={param: arg for param, arg in zip(params, args)},
-                    **copy_args
-                )
-                if compiled_body is not None:
-                    result = await compiled_body.run_async(ctx_copy)
-                else:
-                    result = await ctx.engine.apply_to_context_async(body, ctx_copy)
-                if return_path:
-                    temp_ctx = ctx.copy(new_source=result)
-                    return ctx.engine.processor.get(return_path, temp_ctx)
-                return result
-            except ReturnSignal as e:
-                return e.value
-            except ExitSignal:
-                raise  # $exit unwinds the whole script — bypass on_failure
-            except Exception as e:
                 if on_failure is not None:
-                    call_ctx = ctx.metadata.get('_current_call_ctx', ctx)
-                    ctx_copy = call_ctx.copy(
-                        new_temp_read_only={param: arg for param, arg in zip(params, args)},
-                    )
-                    if compiled_on_failure is not None:
-                        return await compiled_on_failure.run_async(ctx_copy)
-                    return await ctx.engine.apply_to_context_async(on_failure, ctx_copy)
-                else:
-                    raise e
+                    with catching(_caller(ctx)):   # its frame sees the body's leftovers
+                        return await run(body, compiled_body, args, {}, as_step)
+                return await run(body, compiled_body, args, {}, as_step)
+            except (ExitSignal, *FATAL_ERRORS):
+                raise
+            except Exception as e:
+                if on_failure is None:
+                    raise
+                return await run(on_failure, compiled_on_failure, args, _error_args(e), as_step)
 
         return function
 
@@ -94,15 +87,27 @@ class AsyncDefHandler(DefHandler, AsyncActionHandler):
         return ctx.dest
 
 
+class AsyncCallStepHandler(AsyncActionHandler):
+    """Async twin of :class:`~j_perm.handlers.function.CallStepHandler`."""
+
+    def __init__(self, call: "AsyncCallHandler") -> None:
+        self.call = call
+
+    async def execute(self, step: Any, ctx: ExecutionContext) -> Any:
+        dest = await self.call.execute(step, ctx, as_step=True)
+        return ctx.dest if dest is _STEP_KEEP else dest
+
+
 class AsyncCallHandler(CallHandler, AsyncActionHandler):
     """Async ``$func`` — awaits the (possibly async) function closure."""
 
-    async def execute(self, step: Any, ctx: ExecutionContext) -> Any:
+    async def execute(self, step: Any, ctx: ExecutionContext, *, as_step: bool = False) -> Any:
         function_name = step["$func"]
         raw_args = step.get("args", [])
         functions = ctx.metadata.get("__functions__", {})
         if function_name not in functions:
             raise ValueError(f"Function '{function_name}' is not defined.")
+        ctx.engine.guard(ctx, "functions", function_name)
 
         args = [await ctx.engine.process_value_async(arg, ctx) for arg in raw_args]
 
@@ -112,24 +117,23 @@ class AsyncCallHandler(CallHandler, AsyncActionHandler):
 
         try:
             if len(call_stack) > ctx.engine.max_function_recursion_depth:
-                raise RecursionError(
+                raise LimitRecursionError(
                     f"Function recursion depth ({len(call_stack)}) "
                     f"exceeded maximum ({ctx.engine.max_function_recursion_depth})"
                 )
 
             function = functions[function_name]
-            old_call_ctx = ctx.metadata.get('_current_call_ctx')
-            ctx.metadata['_current_call_ctx'] = ctx
+            callers = ctx.metadata.setdefault(CALLERS_KEY, [])
+            callers.append(ctx)  # the body runs with the caller's context (and sandbox)
             try:
-                result = function(*args)
+                result = function(*args, as_step=as_step) if as_step else function(*args)
                 if inspect.isawaitable(result):
                     result = await result
                 return result
+            except RecursionError:          # CPython's own stack ran out first
+                raise python_stack_exhausted(len(call_stack)) from None
             finally:
-                if old_call_ctx is None:
-                    ctx.metadata.pop('_current_call_ctx', None)
-                else:
-                    ctx.metadata['_current_call_ctx'] = old_call_ctx
+                callers.pop()
         finally:
             call_stack.pop()
 

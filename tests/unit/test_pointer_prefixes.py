@@ -126,8 +126,8 @@ class TestAmpersandPrefix:
 
         assert result["etype"] == "JPermError"
 
-    def test_ampersand_in_jmespath(self):
-        """args.* namespace in JMESPath templates resolves temp_read_only."""
+    def test_ampersand_in_expression(self):
+        """&: pointers inside ${= …} read function arguments (temp_read_only)."""
         engine = build_default_engine()
 
         result = engine.apply(
@@ -135,7 +135,7 @@ class TestAmpersandPrefix:
                 {
                     "$def": "f",
                     "params": ["n"],
-                    "body": [{"/doubled": "${?add(args.n, args.n)}"}],
+                    "body": [{"/doubled": "${= $(&:/n) + $(&:/n)}"}],
                     "return": "/doubled",
                 },
                 {"/result": {"$func": "f", "args": [7]}},
@@ -171,8 +171,8 @@ class TestExclamationPrefix:
 
         assert ctx.dest["result"] == "hello"
 
-    def test_exclamation_in_jmespath(self):
-        """temp.* namespace in JMESPath resolves ctx.temp."""
+    def test_exclamation_in_expression(self):
+        """!: pointers inside ${= …} read ctx.temp."""
         engine = build_default_engine()
 
         ctx = ExecutionContext(
@@ -181,7 +181,7 @@ class TestExclamationPrefix:
             engine=engine,
             temp={"value": 42},
         )
-        engine.apply_to_context([{"/result": "${?temp.value}"}], ctx)
+        engine.apply_to_context([{"/result": "${= $(!:/value)}"}], ctx)
 
         assert ctx.dest["result"] == 42
 
@@ -271,15 +271,15 @@ class TestUnderscorePrefix:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# args.* in JMESPath — temp_read_only namespace
+# &: inside ${= …} expressions — temp_read_only namespace
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class TestArgsJMESPathNamespace:
-    """JMESPath 'args.*' resolves against ctx.temp_read_only."""
+class TestArgsInExpressions:
+    """&:/… inside ${= …} resolves against ctx.temp_read_only."""
 
     def test_args_in_foreach_condition(self):
-        """args.item accessible via JMESPath in foreach do-block."""
+        """&:/item is readable from ${= …} in a foreach do-block."""
         engine = build_default_engine()
 
         result = engine.apply(
@@ -289,7 +289,7 @@ class TestArgsJMESPathNamespace:
                 "as": "item",
                 "do": {
                     "op": "if",
-                    "cond": "${?args.item.age >= `18`}",
+                    "cond": "${= $(&:/item/age) >= 18}",
                     "then": {"/adults[]": "&:/item"},
                 },
             },
@@ -299,8 +299,8 @@ class TestArgsJMESPathNamespace:
 
         assert result == {"adults": [{"name": "Bob", "age": 22}]}
 
-    def test_args_in_function_jmespath(self):
-        """args.param accessible via JMESPath inside function body."""
+    def test_args_in_function_expression(self):
+        """&:/param is readable from ${= …} inside a function body."""
         engine = build_default_engine()
 
         result = engine.apply(
@@ -308,7 +308,7 @@ class TestArgsJMESPathNamespace:
                 {
                     "$def": "double_it",
                     "params": ["n"],
-                    "body": [{"/val": "${?add(args.n, args.n)}"}],
+                    "body": [{"/val": "${= $(&:/n) + $(&:/n)}"}],
                     "return": "/val",
                 },
                 {"/result": {"$func": "double_it", "args": [6]}},
@@ -415,27 +415,29 @@ class TestPointerProcessorDirectCalls:
 
         assert ctx.dest["foo"] == 42
 
-    def test_set_with_underscore_prefix_writes_to_dest(self):
-        """processor.set('_:/foo', ctx, val) writes to dest (lines 115-116)."""
+    def test_set_with_underscore_prefix_is_rejected(self):
+        """_: (source) is read-only: writing through it is an error (2.0)."""
+        from j_perm.errors import NamespaceError
         from j_perm.processors.pointer_processor import PointerProcessor
 
         processor = PointerProcessor()
-        ctx = self._make_ctx(dest={})
+        ctx = self._make_ctx(dest={"foo": 1})
 
-        processor.set("_:/foo", ctx, "value")
+        with pytest.raises(NamespaceError, match="read-only"):
+            processor.set("_:/foo", ctx, "value")
+        assert ctx.dest == {"foo": 1}
 
-        assert ctx.dest["foo"] == "value"
-
-    def test_set_with_ampersand_prefix_writes_to_dest(self):
-        """processor.set('&:/foo', ctx, val) writes to dest (lines 115-116)."""
+    def test_set_with_ampersand_prefix_is_rejected(self):
+        """&: (args) is read-only: writing through it is an error (2.0)."""
+        from j_perm.errors import NamespaceError
         from j_perm.processors.pointer_processor import PointerProcessor
 
         processor = PointerProcessor()
-        ctx = self._make_ctx(dest={})
+        ctx = self._make_ctx(dest={"foo": 1})
 
-        processor.set("&:/foo", ctx, "value")
-
-        assert ctx.dest["foo"] == "value"
+        with pytest.raises(NamespaceError, match="read-only"):
+            processor.set("&:/foo", ctx, "value")
+        assert ctx.dest == {"foo": 1}
 
     def test_set_with_bare_path_no_slash_writes_to_dest(self):
         """processor.set('foo', ctx, val) without slash writes to dest (line 118)."""
@@ -460,24 +462,26 @@ class TestPointerProcessorDirectCalls:
         assert "foo" not in ctx.dest
         assert "bar" in ctx.dest
 
-    def test_delete_with_ampersand_prefix_deletes_from_dest(self):
-        """processor.delete('&:/foo', ctx) deletes from dest (line 146)."""
-        from j_perm.processors.pointer_processor import PointerProcessor
-
-        processor = PointerProcessor()
-        ctx = self._make_ctx(dest={"foo": 1, "bar": 2})
-
-        processor.delete("&:/foo", ctx)
-
-        assert "foo" not in ctx.dest
-
-    def test_delete_with_underscore_prefix_deletes_from_dest(self):
-        """processor.delete('_:/foo', ctx) deletes from dest (line 146)."""
+    def test_delete_with_ampersand_prefix_is_rejected(self):
+        """&: (args) is read-only: writing through it is an error (2.0)."""
+        from j_perm.errors import NamespaceError
         from j_perm.processors.pointer_processor import PointerProcessor
 
         processor = PointerProcessor()
         ctx = self._make_ctx(dest={"foo": 1})
 
-        processor.delete("_:/foo", ctx)
+        with pytest.raises(NamespaceError, match="read-only"):
+            processor.delete("&:/foo", ctx)
+        assert ctx.dest == {"foo": 1}
 
-        assert "foo" not in ctx.dest
+    def test_delete_with_underscore_prefix_is_rejected(self):
+        """_: (source) is read-only: writing through it is an error (2.0)."""
+        from j_perm.errors import NamespaceError
+        from j_perm.processors.pointer_processor import PointerProcessor
+
+        processor = PointerProcessor()
+        ctx = self._make_ctx(dest={"foo": 1})
+
+        with pytest.raises(NamespaceError, match="read-only"):
+            processor.delete("_:/foo", ctx)
+        assert ctx.dest == {"foo": 1}

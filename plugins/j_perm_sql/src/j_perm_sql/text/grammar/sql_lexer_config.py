@@ -18,7 +18,7 @@ SQL_LEXER_CONFIG = {
                 # read-pointer
                 {"exact": "$(", "emit": "DOLLAR_LPAREN"},
                 # pointers (for $( ... ) content)
-                {"pattern": "(?:[@&!_]:)?/%{ALPHA}[A-Za-z0-9_./~-]*", "emit": "POINTER"},
+                {"pattern": "(?:(?:[A-Za-z_][A-Za-z0-9_]*|[@&!_]):)?/%{ALPHA}[A-Za-z0-9_./~-]*", "emit": "POINTER"},
                 # numbers
                 {"pattern": "%{DIGIT}+\\.%{DIGIT}+", "emit": "FLOAT"},
                 {"pattern": "%{DIGIT}+", "emit": "INT"},

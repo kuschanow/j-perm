@@ -17,17 +17,19 @@ Exports all 17 operation handlers:
 
 from __future__ import annotations
 
+from ..errors import FATAL_ERRORS, LimitExceededError, LimitValueError, LimitRuntimeError, PathNotFoundError
+
 import base64 as _base64
 import binascii as _binascii
 import copy
 import hashlib as _hashlib
 import json as _json
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 from urllib.parse import quote as _url_quote, unquote as _url_unquote
 
-import yaml as _yaml
-
-from ..core import ActionHandler, Compound, CompiledSpec, ExecutionContext
+from ..core import catching, needs_rollback, ActionHandler, Compound, CompiledSpec, ExecutionContext
+from .constructs import dedupe_marker
 from .merge import deep_update
 from .signals import BreakSignal, ContinueSignal, ReturnSignal, ExitSignal
 
@@ -61,6 +63,15 @@ class SetHandler(ActionHandler):
 
         return self._apply(ctx, path, create, extend_list, value)
 
+    def write(self, ctx: ExecutionContext, path: str, value: Any, *,
+              create: bool = True, extend: bool = True) -> Any:
+        """Write an already-computed *value* at *path* — no spec evaluation.
+
+        Operations that produce **data** (``copy``, ``deserialize``, ``hash`` …)
+        use this, so the data is stored verbatim and never interpreted.
+        """
+        return self._apply(ctx, path, create, extend, value)
+
     def _apply(self, ctx: ExecutionContext, path: Any, create: bool,
                extend_list: bool, value: Any) -> Any:
         """Write *value* at *path* into ``ctx.dest`` (pure, no value-resolution).
@@ -72,16 +83,19 @@ class SetHandler(ActionHandler):
         # Handle '-' append (may need to convert parent to list or create it)
         if path.endswith("/-"):
             parent_path = path.rsplit("/", 1)[0] or "/"
+            ctx.engine.processor.check_write(parent_path, ctx)  # appended in place
 
             # Try to get parent
             try:
-                parent = ctx.engine.processor.get("@:" + parent_path, ctx)
+                parent = ctx.engine.processor.get(ctx.engine.processor.read_pointer(parent_path, ctx), ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 # Parent doesn't exist
                 if create:
                     # Create parent as empty list (set always writes to dest)
                     ctx.engine.processor.set(parent_path, ctx, [])
-                    parent = ctx.engine.processor.get("@:" + parent_path, ctx)
+                    parent = ctx.engine.processor.get(ctx.engine.processor.read_pointer(parent_path, ctx), ctx)
                 else:
                     raise
 
@@ -93,7 +107,7 @@ class SetHandler(ActionHandler):
                         ctx.engine.processor.set(parent_path, ctx, [])
                     else:
                         ctx.engine.processor.set(parent_path, ctx, [parent])
-                    parent = ctx.engine.processor.get("@:" + parent_path, ctx)
+                    parent = ctx.engine.processor.get(ctx.engine.processor.read_pointer(parent_path, ctx), ctx)
                 else:
                     raise TypeError(f"{path}: parent is not a list (append)")
 
@@ -103,7 +117,10 @@ class SetHandler(ActionHandler):
             else:
                 parent.append(value)
         else:
-            # Normal set (set always writes to dest)
+            if not create:
+                parent_path = path.rsplit("/", 1)[0] or "/"
+                if not ctx.engine.processor.exists(ctx.engine.processor.read_pointer(parent_path, ctx), ctx):
+                    raise PathNotFoundError(path, parent_path, "parent does not exist (create: false)")
             ctx.engine.processor.set(path, ctx, value)
 
         return ctx.dest
@@ -143,6 +160,8 @@ class CopyHandler(ActionHandler):
 
         try:
             value = copy.deepcopy(ctx.engine.processor.get(ptr, ctx))
+        except FATAL_ERRORS:
+            raise
         except Exception:
             if "default" in step:
                 value = copy.deepcopy(ctx.engine.process_value(step["default"], ctx))
@@ -152,11 +171,7 @@ class CopyHandler(ActionHandler):
                 raise
 
         # Delegate to SetHandler
-        return self._set.execute(
-            {"op": "set", "path": path, "value": value,
-             "create": create, "extend": extend_list},
-            ctx
-        )
+        return self._set.write(ctx, path, value, create=create, extend=extend_list)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -246,10 +261,10 @@ class ForeachHandler(ActionHandler, Compound):
         if not arr and skip_empty:
             return self._SKIP
         if isinstance(arr, dict):
-            arr = list(arr.items())
+            arr = [[k, v] for k, v in arr.items()]
         arr_len = len(arr) if hasattr(arr, '__len__') else sum(1 for _ in arr)
         if arr_len > self._max_items:
-            raise ValueError(
+            raise LimitValueError(
                 f"Foreach array size ({arr_len}) exceeds maximum ({self._max_items})"
             )
         return arr
@@ -271,6 +286,8 @@ class ForeachHandler(ActionHandler, Compound):
             default = copy.deepcopy(ctx.engine.process_value(step.get("default", []), ctx))
             try:
                 arr = ctx.engine.processor.get(arr_ptr, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 arr = default
 
@@ -280,7 +297,7 @@ class ForeachHandler(ActionHandler, Compound):
 
         var = ctx.engine.process_value(step.get("as", "item"), ctx)
         body = step["do"]
-        snapshot = copy.deepcopy(ctx.dest)
+        snapshot = copy.deepcopy(ctx.dest) if needs_rollback(ctx) else None
 
         try:
             for elem in arr:
@@ -289,9 +306,9 @@ class ForeachHandler(ActionHandler, Compound):
                 foreach_ctx = ctx.copy(new_temp_read_only={**ctx.temp_read_only, var: elem})
                 try:
                     if compiled_body is not None:
-                        ctx.dest = compiled_body.run(foreach_ctx)
+                        ctx.dest = compiled_body.run_body(foreach_ctx)
                     else:
-                        ctx.dest = ctx.engine.apply_to_context(body, foreach_ctx)
+                        ctx.dest = ctx.engine.run_body(body, foreach_ctx)
                 except ContinueSignal:
                     # Preserve changes made before $continue, skip to next element
                     ctx.dest = foreach_ctx.dest
@@ -308,7 +325,8 @@ class ForeachHandler(ActionHandler, Compound):
             raise  # Propagate without rollback
         except Exception:
             # Rollback on error
-            ctx.dest = snapshot
+            if snapshot is not None:
+                ctx.dest = snapshot
             raise
 
         return ctx.dest
@@ -354,6 +372,8 @@ class WhileHandler(ActionHandler, Compound):
                 ptr = ctx.engine.process_value(step["path"], ctx)
                 current = ctx.engine.processor.get(ptr, ctx)
                 missing = False
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 current = None
                 missing = True
@@ -375,13 +395,13 @@ class WhileHandler(ActionHandler, Compound):
     def _run(self, step: Any, ctx: ExecutionContext, compiled_body: Any) -> Any:
         do_while = bool(ctx.engine.process_value(step.get("do_while", False), ctx))
         body = step["do"]
-        snapshot = copy.deepcopy(ctx.dest)
+        snapshot = copy.deepcopy(ctx.dest) if needs_rollback(ctx) else None
 
         try:
             iteration = 0
             while True:
                 if iteration >= self._max_iterations:
-                    raise RuntimeError(
+                    raise LimitRuntimeError(
                         f"While loop exceeded maximum iterations ({self._max_iterations})"
                     )
                 if not do_while and not self._eval_condition(step, ctx):
@@ -389,9 +409,9 @@ class WhileHandler(ActionHandler, Compound):
 
                 try:
                     if compiled_body is not None:
-                        ctx.dest = compiled_body.run(ctx)
+                        ctx.dest = compiled_body.run_body(ctx)
                     else:
-                        ctx.dest = ctx.engine.apply_to_context(body, ctx)
+                        ctx.dest = ctx.engine.run_body(body, ctx)
                 except ContinueSignal:
                     pass
                 except BreakSignal:
@@ -402,7 +422,8 @@ class WhileHandler(ActionHandler, Compound):
         except (ReturnSignal, ExitSignal):
             raise  # Propagate without rollback ($return / $exit)
         except Exception:
-            ctx.dest = snapshot
+            if snapshot is not None:
+                ctx.dest = snapshot
             raise
 
         return ctx.dest
@@ -444,6 +465,8 @@ class IfHandler(ActionHandler, Compound):
                 ptr = ctx.engine.process_value(step["path"], ctx)
                 current = ctx.engine.processor.get(ptr, ctx)
                 missing = False
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 current = None
                 missing = True
@@ -476,15 +499,16 @@ class IfHandler(ActionHandler, Compound):
             return ctx.dest
 
         compiled_branch = nested.get(branch_key) if (nested and branch_key) else None
-        snapshot = copy.deepcopy(ctx.dest)
+        snapshot = copy.deepcopy(ctx.dest) if needs_rollback(ctx) else None
         try:
             if compiled_branch is not None:
-                return compiled_branch.run(ctx)
-            return ctx.engine.apply_to_context(actions, ctx)
+                return compiled_branch.run_body(ctx)
+            return ctx.engine.run_body(actions, ctx)
         except (BreakSignal, ContinueSignal, ReturnSignal, ExitSignal):
             raise  # Don't rollback — propagate control flow signals as-is
         except Exception:
-            ctx.dest = snapshot
+            if snapshot is not None:
+                ctx.dest = snapshot
             raise
 
 
@@ -525,21 +549,25 @@ class ExecHandler(ActionHandler):
             actions_ptr = ctx.engine.process_value(step["from"], ctx)
             try:
                 actions = ctx.engine.processor.get(actions_ptr, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 if "default" in step:
                     actions = ctx.engine.process_value(step["default"], ctx)
                 else:
                     raise ValueError(f"Cannot find actions at {actions_ptr}")
         else:
-            actions = ctx.engine.process_value(step["actions"], ctx)
+            actions = step["actions"]   # a spec: its steps run (and evaluate) one by one
 
         merge = bool(ctx.engine.process_value(step.get("merge", False), ctx))
 
         if merge:
-            return ctx.engine.apply_to_context(actions, ctx)
+            return ctx.engine.run_body(actions, ctx)
         else:
+            # the result replaces the whole document: a write at its root
+            ctx.engine.processor.check_write("/", ctx)
             exec_ctx = ctx.copy(new_dest={}, deepcopy_dest=False)
-            result = ctx.engine.apply_to_context(actions, exec_ctx)
+            result = ctx.engine.run_body(actions, exec_ctx)
             return result
 
 
@@ -577,6 +605,8 @@ class UpdateHandler(ActionHandler):
             ptr = ctx.engine.process_value(step["from"], ctx)
             try:
                 update_value = copy.deepcopy(ctx.engine.processor.get(ptr, ctx))
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 if "default" in step:
                     update_value = copy.deepcopy(ctx.engine.process_value(step["default"], ctx))
@@ -595,13 +625,17 @@ class UpdateHandler(ActionHandler):
         if not isinstance(update_value, Mapping):
             raise TypeError(f"update value must be a dict, got {type(update_value).__name__}")
 
-        # Get target
+        # Get target (modified in place: needs write access)
+        proc = ctx.engine.processor
+        proc.check_write(path, ctx)
         try:
-            target = ctx.engine.processor.get("@:" + path, ctx)
+            target = proc.get(proc.read_pointer(path, ctx), ctx)
+        except FATAL_ERRORS:
+            raise
         except Exception:
             if create:
-                ctx.engine.processor.set(path, ctx, {})
-                target = ctx.engine.processor.get("@:" + path, ctx)
+                proc.set(path, ctx, {})
+                target = proc.get(proc.read_pointer(path, ctx), ctx)
             else:
                 raise KeyError(f"{path} does not exist")
 
@@ -641,7 +675,9 @@ class DistinctHandler(ActionHandler):
 
     def _apply(self, ctx: ExecutionContext, path: Any, key: Any, key_path: Any) -> Any:
         """Deduplicate the list at *path* in place (pure, no value-resolution)."""
-        lst = ctx.engine.processor.get("@:" + path, ctx)
+        proc = ctx.engine.processor
+        proc.check_write(path, ctx)  # deduplicated in place
+        lst = proc.get(proc.read_pointer(path, ctx), ctx)
 
         if not isinstance(lst, list):
             raise TypeError(f"{path} is not a list (distinct)")
@@ -654,13 +690,9 @@ class DistinctHandler(ActionHandler):
             else:
                 filter_item = item
 
-            # Only hashable items supported
-            try:
-                if filter_item not in seen:
-                    seen.add(filter_item)
-                    unique.append(item)
-            except TypeError:
-                # Unhashable - always include
+            marker = dedupe_marker(filter_item)  # dicts / lists by value
+            if marker not in seen:
+                seen.add(marker)
                 unique.append(item)
 
         lst[:] = unique
@@ -698,7 +730,9 @@ class AssertHandler(ActionHandler):
     def _return_value(self, step: Any, ctx: ExecutionContext, value: Any) -> Any:
         """Return value directly or set it at destination path."""
         if "to_path" in step:
-            return ctx.engine.resolver.set(ctx.engine.process_value(step["to_path"], ctx), ctx.dest, value)
+            # through the processor: namespaces, read-only checks and sandbox rules apply
+            ctx.engine.processor.set(ctx.engine.process_value(step["to_path"], ctx), ctx, value)
+            return ctx.dest
         return value
 
     def execute(self, step: Any, ctx: ExecutionContext) -> Any:
@@ -719,11 +753,13 @@ class AssertHandler(ActionHandler):
             path = ctx.engine.process_value(step["path"], ctx)
             try:
                 current = ctx.engine.processor.get(path, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 # Handle missing value
                 if should_return:
                     return self._return_value(step, ctx, False)
-                raise AssertionError(f"'{path}' does not exist in source")
+                raise AssertionError(f"'{path}' does not exist")
 
         # Check equality if specified
         if "equals" in step:
@@ -790,7 +826,7 @@ class TryHandler(ActionHandler, Compound):
             ],
             "except": [
                 {"/status": "error"},
-                {"/error_msg": "${_:/_error_message}"}
+                {"/error_msg": "${&:/_error_message}"}   # also &:/_error_type
             ],
             "finally": [
                 {"/processed_at": "${now}"}
@@ -814,9 +850,9 @@ class TryHandler(ActionHandler, Compound):
 
     def _run_body(self, actions: Any, compiled: Any, ctx: ExecutionContext) -> None:
         if compiled is not None:
-            compiled.run(ctx)
+            compiled.run_body(ctx)
         else:
-            ctx.engine.apply_to_context(actions, ctx)
+            ctx.engine.run_body(actions, ctx)
 
     def execute(self, step: Any, ctx: ExecutionContext) -> Any:
         """Execute try-except-finally logic."""
@@ -838,8 +874,13 @@ class TryHandler(ActionHandler, Compound):
         compiled_finally = nested.get("finally")
 
         try:
-            self._run_body(do_actions, compiled_do, ctx)
-        except (BreakSignal, ContinueSignal, ReturnSignal, ExitSignal):
+            if except_actions is not None or finally_actions is not None:
+                with catching(ctx):   # steps inside keep their rollback snapshots
+                    self._run_body(do_actions, compiled_do, ctx)
+            else:
+                self._run_body(do_actions, compiled_do, ctx)
+        except (BreakSignal, ContinueSignal, ReturnSignal, ExitSignal, *FATAL_ERRORS):
+            # control flow, sandbox denials and limits pass through (finally still runs)
             if finally_actions is not None:
                 try:
                     self._run_body(finally_actions, compiled_finally, ctx)
@@ -901,10 +942,17 @@ class DeserializeHandler(ActionHandler):
 
     * ``json`` / ``pretty_json`` — RFC 8259 JSON (compact and pretty-printed both accepted)
     * ``yaml`` — YAML document parsed with ``yaml.safe_load``
+
+    The parsed document may hold at most *max_nodes* values once YAML aliases
+    are expanded (``Limits(ops={'deserialize_max_nodes': ...})``); this stops "billion laughs"
+    documents.  Hitting the limit raises :class:`LimitValueError` even when a
+    ``default`` is given.
     """
 
-    def __init__(self, set_handler: SetHandler | None = None) -> None:
+    def __init__(self, set_handler: SetHandler | None = None,
+                 max_nodes: int = 1_000_000) -> None:
         self._set = set_handler or SetHandler()
+        self._max_nodes = max_nodes
 
     def execute(self, step: Any, ctx: ExecutionContext) -> Any:
         has_from = "from" in step
@@ -929,41 +977,63 @@ class DeserializeHandler(ActionHandler):
             ptr = ctx.engine.process_value(step["from"], ctx)
             try:
                 raw = ctx.engine.processor.get(ptr, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 if "default" in step:
                     fallback = ctx.engine.process_value(step["default"], ctx)
-                    return self._set.execute(
-                        {"op": "set", "path": path, "value": fallback,
-                         "create": create, "extend": extend_list},
-                        ctx,
-                    )
+                    return self._set.write(ctx, path, fallback, create=create, extend=extend_list)
                 raise
         else:
             raw = ctx.engine.process_value(step["value"], ctx)
 
         try:
-            parsed = _parse_format(fmt, raw)
+            parsed = _parse_format(fmt, raw, self._max_nodes)
+        except LimitExceededError:
+            raise
         except Exception as exc:
             if "default" in step:
                 fallback = ctx.engine.process_value(step["default"], ctx)
-                return self._set.execute(
-                    {"op": "set", "path": path, "value": fallback,
-                     "create": create, "extend": extend_list},
-                    ctx,
-                )
+                return self._set.write(ctx, path, fallback, create=create, extend=extend_list)
             raise ValueError(f"deserialize: failed to parse as '{fmt}': {exc}") from exc
 
-        return self._set.execute(
-            {"op": "set", "path": path, "value": parsed, "create": create, "extend": extend_list},
-            ctx,
-        )
+        return self._set.write(ctx, path, parsed, create=create, extend=extend_list)
 
 
-def _parse_format(fmt: str, raw: str) -> Any:
+def _yaml():
+    """Import PyYAML lazily: it is an optional extra (``pip install j-perm[yaml]``)."""
+    try:
+        import yaml
+    except ImportError:  # pragma: no cover - exercised only without the extra
+        raise ImportError(
+            'format "yaml" needs PyYAML: pip install "j-perm[yaml]"'
+        ) from None
+    return yaml
+
+
+def _parse_format(fmt: str, raw: str, max_nodes: int = 1_000_000) -> Any:
     if fmt in ("json", "pretty_json"):
         return _json.loads(raw)
-    # fmt == "yaml"
-    return _yaml.safe_load(raw)
+    # fmt == "yaml": aliases make the loaded graph share nodes; rebuild it as a
+    # plain tree, counting every value, so an alias bomb fails fast.
+    return _unshare(_yaml().safe_load(raw), max_nodes)
+
+
+def _unshare(doc: Any, max_nodes: int) -> Any:
+    budget = [max_nodes]
+
+    def walk(v: Any) -> Any:
+        budget[0] -= 1
+        if budget[0] < 0:
+            raise LimitValueError(
+                f"deserialize: document expands to more than {max_nodes} values")
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        return v
+
+    return walk(doc)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -979,7 +1049,7 @@ def _serialize_format(fmt: str, value: Any) -> str:
     if fmt == "pretty_json":
         return _json.dumps(value, ensure_ascii=False, indent=2)
     # fmt == "yaml"
-    return _yaml.safe_dump(value, sort_keys=False, allow_unicode=True)
+    return _yaml().safe_dump(value, sort_keys=False, allow_unicode=True)
 
 
 class SerializeHandler(ActionHandler):
@@ -1029,6 +1099,8 @@ class SerializeHandler(ActionHandler):
             ptr = ctx.engine.process_value(step["from"], ctx)
             try:
                 value = ctx.engine.processor.get(ptr, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 if "default" in step:
                     return self._write_default(step, ctx, path, create, extend_list)
@@ -1043,18 +1115,12 @@ class SerializeHandler(ActionHandler):
                 return self._write_default(step, ctx, path, create, extend_list)
             raise ValueError(f"serialize: failed to render as '{fmt}': {exc}") from exc
 
-        return self._set.execute(
-            {"op": "set", "path": path, "value": rendered, "create": create, "extend": extend_list},
-            ctx,
-        )
+        return self._set.write(ctx, path, rendered, create=create, extend=extend_list)
 
     def _write_default(self, step: Any, ctx: ExecutionContext, path: Any,
                        create: bool, extend_list: bool) -> Any:
         fallback = ctx.engine.process_value(step["default"], ctx)
-        return self._set.execute(
-            {"op": "set", "path": path, "value": fallback, "create": create, "extend": extend_list},
-            ctx,
-        )
+        return self._set.write(ctx, path, fallback, create=create, extend=extend_list)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1148,6 +1214,8 @@ class _CodecHandler(ActionHandler):
             ptr = ctx.engine.process_value(step["from"], ctx)
             try:
                 raw = ctx.engine.processor.get(ptr, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 if "default" in step:
                     return self._write_default(step, ctx, path, create, extend_list)
@@ -1163,18 +1231,12 @@ class _CodecHandler(ActionHandler):
             verb = "encode" if self._op == "encode" else "decode"
             raise ValueError(f"{self._op}: failed to {verb} as '{codec}': {exc}") from exc
 
-        return self._set.execute(
-            {"op": "set", "path": path, "value": result, "create": create, "extend": extend_list},
-            ctx,
-        )
+        return self._set.write(ctx, path, result, create=create, extend=extend_list)
 
     def _write_default(self, step: Any, ctx: ExecutionContext, path: Any,
                        create: bool, extend_list: bool) -> Any:
         fallback = ctx.engine.process_value(step["default"], ctx)
-        return self._set.execute(
-            {"op": "set", "path": path, "value": fallback, "create": create, "extend": extend_list},
-            ctx,
-        )
+        return self._set.write(ctx, path, fallback, create=create, extend=extend_list)
 
 
 class EncodeHandler(_CodecHandler):
@@ -1304,21 +1366,16 @@ class HashHandler(ActionHandler):
             ptr = ctx.engine.process_value(step["from"], ctx)
             try:
                 value = ctx.engine.processor.get(ptr, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 if "default" in step:
                     fallback = ctx.engine.process_value(step["default"], ctx)
-                    return self._set.execute(
-                        {"op": "set", "path": path, "value": fallback,
-                         "create": create, "extend": extend_list},
-                        ctx,
-                    )
+                    return self._set.write(ctx, path, fallback, create=create, extend=extend_list)
                 raise
         else:
             value = ctx.engine.process_value(step["value"], ctx)
 
         digest = _hash_digest(algo, output, _hash_input_bytes(value, encoding))
 
-        return self._set.execute(
-            {"op": "set", "path": path, "value": digest, "create": create, "extend": extend_list},
-            ctx,
-        )
+        return self._set.write(ctx, path, digest, create=create, extend=extend_list)

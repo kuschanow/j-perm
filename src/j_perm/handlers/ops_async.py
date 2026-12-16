@@ -20,11 +20,13 @@ each on an isolated fresh ``{}`` dest, and their resulting deltas are folded int
 
 from __future__ import annotations
 
+from ..errors import FATAL_ERRORS, LimitExceededError, LimitRuntimeError
+
 import asyncio
 import copy
 from typing import Any
 
-from ..core import AsyncActionHandler, CompiledSpec, ExecutionContext
+from ..core import catching, needs_rollback, AsyncActionHandler, CompiledSpec, ExecutionContext, branch_metadata
 from .merge import deep_merge
 from .ops import (
     SetHandler, CopyHandler, DeleteHandler,
@@ -70,6 +72,8 @@ class AsyncCopyHandler(CopyHandler, AsyncActionHandler):
 
         try:
             value = copy.deepcopy(ctx.engine.processor.get(ptr, ctx))
+        except FATAL_ERRORS:
+            raise
         except Exception:
             if "default" in step:
                 value = copy.deepcopy(await ctx.engine.process_value_async(step["default"], ctx))
@@ -78,11 +82,7 @@ class AsyncCopyHandler(CopyHandler, AsyncActionHandler):
             else:
                 raise
 
-        return await self._set.execute(
-            {"op": "set", "path": path, "value": value,
-             "create": create, "extend": extend_list},
-            ctx,
-        )
+        return self._set.write(ctx, path, value, create=create, extend=extend_list)
 
 
 class AsyncDeleteHandler(DeleteHandler, AsyncActionHandler):
@@ -119,6 +119,8 @@ class AsyncForeachHandler(ForeachHandler, AsyncActionHandler):
             default = copy.deepcopy(await ctx.engine.process_value_async(step.get("default", []), ctx))
             try:
                 arr = ctx.engine.processor.get(arr_ptr, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 arr = default
 
@@ -132,15 +134,15 @@ class AsyncForeachHandler(ForeachHandler, AsyncActionHandler):
         if bool(await ctx.engine.process_value_async(step.get("parallel", False), ctx)):
             return await self._arun_parallel(step, ctx, compiled_body, arr, var, body)
 
-        snapshot = copy.deepcopy(ctx.dest)
+        snapshot = copy.deepcopy(ctx.dest) if needs_rollback(ctx) else None
         try:
             for elem in arr:
                 foreach_ctx = ctx.copy(new_temp_read_only={**ctx.temp_read_only, var: elem})
                 try:
                     if compiled_body is not None:
-                        ctx.dest = await compiled_body.run_async(foreach_ctx)
+                        ctx.dest = await compiled_body.run_body_async(foreach_ctx)
                     else:
-                        ctx.dest = await ctx.engine.apply_to_context_async(body, foreach_ctx)
+                        ctx.dest = await ctx.engine.run_body_async(body, foreach_ctx)
                 except ContinueSignal:
                     ctx.dest = foreach_ctx.dest
                 except BreakSignal:
@@ -154,7 +156,8 @@ class AsyncForeachHandler(ForeachHandler, AsyncActionHandler):
         except ReturnSignal:
             raise  # Propagate without rollback
         except Exception:
-            ctx.dest = snapshot
+            if snapshot is not None:
+                ctx.dest = snapshot
             raise
 
         return ctx.dest
@@ -171,10 +174,13 @@ class AsyncForeachHandler(ForeachHandler, AsyncActionHandler):
         sem = asyncio.Semaphore(concurrency) if concurrency else None
 
         async def run_one(elem: Any) -> Any:
-            iter_ctx = ctx.copy(new_dest={}, new_temp_read_only={**ctx.temp_read_only, var: elem})
+            # own metadata: a sandbox entered / left in one branch must never
+            # change what a sibling branch may access
+            iter_ctx = ctx.copy(new_dest={}, new_temp_read_only={**ctx.temp_read_only, var: elem},
+                                new_metadata=branch_metadata(ctx.metadata))
             if compiled_body is not None:
-                return await compiled_body.run_async(iter_ctx)
-            return await ctx.engine.apply_to_context_async(body, iter_ctx)
+                return await compiled_body.run_body_async(iter_ctx)
+            return await ctx.engine.run_body_async(body, iter_ctx)
 
         async def guarded(elem: Any) -> Any:
             if sem is None:
@@ -182,19 +188,14 @@ class AsyncForeachHandler(ForeachHandler, AsyncActionHandler):
             async with sem:
                 return await run_one(elem)
 
-        snapshot = copy.deepcopy(ctx.dest)
+        # branches write to their own documents: ctx.dest is untouched until
+        # the merge below, so an error needs no rollback
         try:
             results = await asyncio.gather(*(guarded(elem) for elem in arr))
         except (BreakSignal, ContinueSignal) as exc:
-            ctx.dest = snapshot
             raise ValueError(
                 "$break/$continue is not supported in parallel foreach"
             ) from exc
-        except (ReturnSignal, ExitSignal):
-            raise
-        except Exception:
-            ctx.dest = snapshot
-            raise
 
         for result in results:
             ctx.dest = deep_merge(ctx.dest, result)
@@ -216,6 +217,8 @@ class AsyncWhileHandler(WhileHandler, AsyncActionHandler):
                 ptr = await ctx.engine.process_value_async(step["path"], ctx)
                 current = ctx.engine.processor.get(ptr, ctx)
                 missing = False
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 current = None
                 missing = True
@@ -238,13 +241,13 @@ class AsyncWhileHandler(WhileHandler, AsyncActionHandler):
     async def _arun(self, step: Any, ctx: ExecutionContext, compiled_body: Any) -> Any:
         do_while = bool(await ctx.engine.process_value_async(step.get("do_while", False), ctx))
         body = step["do"]
-        snapshot = copy.deepcopy(ctx.dest)
+        snapshot = copy.deepcopy(ctx.dest) if needs_rollback(ctx) else None
 
         try:
             iteration = 0
             while True:
                 if iteration >= self._max_iterations:
-                    raise RuntimeError(
+                    raise LimitRuntimeError(
                         f"While loop exceeded maximum iterations ({self._max_iterations})"
                     )
                 if not do_while and not await self._eval_condition_async(step, ctx):
@@ -252,9 +255,9 @@ class AsyncWhileHandler(WhileHandler, AsyncActionHandler):
 
                 try:
                     if compiled_body is not None:
-                        ctx.dest = await compiled_body.run_async(ctx)
+                        ctx.dest = await compiled_body.run_body_async(ctx)
                     else:
-                        ctx.dest = await ctx.engine.apply_to_context_async(body, ctx)
+                        ctx.dest = await ctx.engine.run_body_async(body, ctx)
                 except ContinueSignal:
                     pass
                 except BreakSignal:
@@ -265,7 +268,8 @@ class AsyncWhileHandler(WhileHandler, AsyncActionHandler):
         except (ReturnSignal, ExitSignal):
             raise
         except Exception:
-            ctx.dest = snapshot
+            if snapshot is not None:
+                ctx.dest = snapshot
             raise
 
         return ctx.dest
@@ -284,6 +288,8 @@ class AsyncIfHandler(IfHandler, AsyncActionHandler):
                 ptr = await ctx.engine.process_value_async(step["path"], ctx)
                 current = ctx.engine.processor.get(ptr, ctx)
                 missing = False
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 current = None
                 missing = True
@@ -313,15 +319,16 @@ class AsyncIfHandler(IfHandler, AsyncActionHandler):
             return ctx.dest
 
         compiled_branch = nested.get(branch_key) if (nested and branch_key) else None
-        snapshot = copy.deepcopy(ctx.dest)
+        snapshot = copy.deepcopy(ctx.dest) if needs_rollback(ctx) else None
         try:
             if compiled_branch is not None:
-                return await compiled_branch.run_async(ctx)
-            return await ctx.engine.apply_to_context_async(actions, ctx)
+                return await compiled_branch.run_body_async(ctx)
+            return await ctx.engine.run_body_async(actions, ctx)
         except (BreakSignal, ContinueSignal, ReturnSignal, ExitSignal):
             raise
         except Exception:
-            ctx.dest = snapshot
+            if snapshot is not None:
+                ctx.dest = snapshot
             raise
 
 
@@ -345,20 +352,23 @@ class AsyncExecHandler(ExecHandler, AsyncActionHandler):
             actions_ptr = await ctx.engine.process_value_async(step["from"], ctx)
             try:
                 actions = ctx.engine.processor.get(actions_ptr, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 if "default" in step:
                     actions = await ctx.engine.process_value_async(step["default"], ctx)
                 else:
                     raise ValueError(f"Cannot find actions at {actions_ptr}")
         else:
-            actions = await ctx.engine.process_value_async(step["actions"], ctx)
+            actions = step["actions"]   # a spec: its steps run (and evaluate) one by one
 
         merge = bool(await ctx.engine.process_value_async(step.get("merge", False), ctx))
 
         if merge:
-            return await ctx.engine.apply_to_context_async(actions, ctx)
+            return await ctx.engine.run_body_async(actions, ctx)
+        ctx.engine.processor.check_write("/", ctx)   # the result replaces the document
         exec_ctx = ctx.copy(new_dest={}, deepcopy_dest=False)
-        return await ctx.engine.apply_to_context_async(actions, exec_ctx)
+        return await ctx.engine.run_body_async(actions, exec_ctx)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -377,6 +387,8 @@ class AsyncUpdateHandler(UpdateHandler, AsyncActionHandler):
             ptr = await ctx.engine.process_value_async(step["from"], ctx)
             try:
                 update_value = copy.deepcopy(ctx.engine.processor.get(ptr, ctx))
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 if "default" in step:
                     update_value = copy.deepcopy(await ctx.engine.process_value_async(step["default"], ctx))
@@ -409,8 +421,9 @@ class AsyncAssertHandler(AssertHandler, AsyncActionHandler):
 
     async def _return_value_async(self, step: Any, ctx: ExecutionContext, value: Any) -> Any:
         if "to_path" in step:
-            return ctx.engine.resolver.set(
-                await ctx.engine.process_value_async(step["to_path"], ctx), ctx.dest, value)
+            ctx.engine.processor.set(
+                await ctx.engine.process_value_async(step["to_path"], ctx), ctx, value)
+            return ctx.dest
         return value
 
     async def execute(self, step: Any, ctx: ExecutionContext) -> Any:
@@ -430,10 +443,12 @@ class AsyncAssertHandler(AssertHandler, AsyncActionHandler):
             path = await ctx.engine.process_value_async(step["path"], ctx)
             try:
                 current = ctx.engine.processor.get(path, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 if should_return:
                     return await self._return_value_async(step, ctx, False)
-                raise AssertionError(f"'{path}' does not exist in source")
+                raise AssertionError(f"'{path}' does not exist")
 
         if "equals" in step:
             expected = await ctx.engine.process_value_async(step["equals"], ctx)
@@ -457,9 +472,9 @@ class AsyncTryHandler(TryHandler, AsyncActionHandler):
 
     async def _run_body_async(self, actions: Any, compiled: Any, ctx: ExecutionContext) -> None:
         if compiled is not None:
-            await compiled.run_async(ctx)
+            await compiled.run_body_async(ctx)
         else:
-            await ctx.engine.apply_to_context_async(actions, ctx)
+            await ctx.engine.run_body_async(actions, ctx)
 
     async def execute(self, step: Any, ctx: ExecutionContext) -> Any:
         return await self._aexecute_impl(step, ctx, {})
@@ -481,8 +496,13 @@ class AsyncTryHandler(TryHandler, AsyncActionHandler):
         compiled_finally = nested.get("finally")
 
         try:
-            await self._run_body_async(do_actions, compiled_do, ctx)
-        except (BreakSignal, ContinueSignal, ReturnSignal, ExitSignal):
+            if except_actions is not None or finally_actions is not None:
+                with catching(ctx):
+                    await self._run_body_async(do_actions, compiled_do, ctx)
+            else:
+                await self._run_body_async(do_actions, compiled_do, ctx)
+        except (BreakSignal, ContinueSignal, ReturnSignal, ExitSignal, *FATAL_ERRORS):
+            # control flow, sandbox denials and limits pass through (finally still runs)
             if finally_actions is not None:
                 try:
                     await self._run_body_async(finally_actions, compiled_finally, ctx)
@@ -523,8 +543,10 @@ class AsyncTryHandler(TryHandler, AsyncActionHandler):
 class AsyncDeserializeHandler(DeserializeHandler, AsyncActionHandler):
     """Async ``op: deserialize``."""
 
-    def __init__(self, set_handler: AsyncSetHandler | None = None) -> None:
+    def __init__(self, set_handler: AsyncSetHandler | None = None,
+                 max_nodes: int = 1_000_000) -> None:
         self._set = set_handler or AsyncSetHandler()
+        self._max_nodes = max_nodes
 
     async def execute(self, step: Any, ctx: ExecutionContext) -> Any:
         has_from = "from" in step
@@ -549,34 +571,27 @@ class AsyncDeserializeHandler(DeserializeHandler, AsyncActionHandler):
             ptr = await ctx.engine.process_value_async(step["from"], ctx)
             try:
                 raw = ctx.engine.processor.get(ptr, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 if "default" in step:
                     fallback = await ctx.engine.process_value_async(step["default"], ctx)
-                    return await self._set.execute(
-                        {"op": "set", "path": path, "value": fallback,
-                         "create": create, "extend": extend_list},
-                        ctx,
-                    )
+                    return self._set.write(ctx, path, fallback, create=create, extend=extend_list)
                 raise
         else:
             raw = await ctx.engine.process_value_async(step["value"], ctx)
 
         try:
-            parsed = _parse_format(fmt, raw)
+            parsed = _parse_format(fmt, raw, self._max_nodes)
+        except LimitExceededError:
+            raise
         except Exception as exc:
             if "default" in step:
                 fallback = await ctx.engine.process_value_async(step["default"], ctx)
-                return await self._set.execute(
-                    {"op": "set", "path": path, "value": fallback,
-                     "create": create, "extend": extend_list},
-                    ctx,
-                )
+                return self._set.write(ctx, path, fallback, create=create, extend=extend_list)
             raise ValueError(f"deserialize: failed to parse as '{fmt}': {exc}") from exc
 
-        return await self._set.execute(
-            {"op": "set", "path": path, "value": parsed, "create": create, "extend": extend_list},
-            ctx,
-        )
+        return self._set.write(ctx, path, parsed, create=create, extend=extend_list)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -612,6 +627,8 @@ class AsyncSerializeHandler(SerializeHandler, AsyncActionHandler):
             ptr = await ctx.engine.process_value_async(step["from"], ctx)
             try:
                 value = ctx.engine.processor.get(ptr, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 if "default" in step:
                     return await self._write_default_async(step, ctx, path, create, extend_list)
@@ -626,18 +643,12 @@ class AsyncSerializeHandler(SerializeHandler, AsyncActionHandler):
                 return await self._write_default_async(step, ctx, path, create, extend_list)
             raise ValueError(f"serialize: failed to render as '{fmt}': {exc}") from exc
 
-        return await self._set.execute(
-            {"op": "set", "path": path, "value": rendered, "create": create, "extend": extend_list},
-            ctx,
-        )
+        return self._set.write(ctx, path, rendered, create=create, extend=extend_list)
 
     async def _write_default_async(self, step: Any, ctx: ExecutionContext, path: Any,
                                    create: bool, extend_list: bool) -> Any:
         fallback = await ctx.engine.process_value_async(step["default"], ctx)
-        return await self._set.execute(
-            {"op": "set", "path": path, "value": fallback, "create": create, "extend": extend_list},
-            ctx,
-        )
+        return self._set.write(ctx, path, fallback, create=create, extend=extend_list)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -675,6 +686,8 @@ class _AsyncCodecHandler(_CodecHandler, AsyncActionHandler):
             ptr = await ctx.engine.process_value_async(step["from"], ctx)
             try:
                 raw = ctx.engine.processor.get(ptr, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 if "default" in step:
                     return await self._write_default_async(step, ctx, path, create, extend_list)
@@ -690,18 +703,12 @@ class _AsyncCodecHandler(_CodecHandler, AsyncActionHandler):
             verb = "encode" if self._op == "encode" else "decode"
             raise ValueError(f"{self._op}: failed to {verb} as '{codec}': {exc}") from exc
 
-        return await self._set.execute(
-            {"op": "set", "path": path, "value": result, "create": create, "extend": extend_list},
-            ctx,
-        )
+        return self._set.write(ctx, path, result, create=create, extend=extend_list)
 
     async def _write_default_async(self, step: Any, ctx: ExecutionContext, path: Any,
                                    create: bool, extend_list: bool) -> Any:
         fallback = await ctx.engine.process_value_async(step["default"], ctx)
-        return await self._set.execute(
-            {"op": "set", "path": path, "value": fallback, "create": create, "extend": extend_list},
-            ctx,
-        )
+        return self._set.write(ctx, path, fallback, create=create, extend=extend_list)
 
 
 class AsyncEncodeHandler(EncodeHandler, _AsyncCodecHandler):
@@ -754,21 +761,16 @@ class AsyncHashHandler(HashHandler, AsyncActionHandler):
             ptr = await ctx.engine.process_value_async(step["from"], ctx)
             try:
                 value = ctx.engine.processor.get(ptr, ctx)
+            except FATAL_ERRORS:
+                raise
             except Exception:
                 if "default" in step:
                     fallback = await ctx.engine.process_value_async(step["default"], ctx)
-                    return await self._set.execute(
-                        {"op": "set", "path": path, "value": fallback,
-                         "create": create, "extend": extend_list},
-                        ctx,
-                    )
+                    return self._set.write(ctx, path, fallback, create=create, extend=extend_list)
                 raise
         else:
             value = await ctx.engine.process_value_async(step["value"], ctx)
 
         digest = _hash_digest(algo, output, _hash_input_bytes(value, encoding))
 
-        return await self._set.execute(
-            {"op": "set", "path": path, "value": digest, "create": create, "extend": extend_list},
-            ctx,
-        )
+        return self._set.write(ctx, path, digest, create=create, extend=extend_list)

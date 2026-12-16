@@ -112,14 +112,14 @@ def render(node: Any, ctx) -> Any:
     name = ctx.metadata.get(ACTIVE_PIPELINE_KEY, SQL_PIPELINE_NAME)
     cache = ctx.metadata.get(COMPILE_CACHE_KEY)
     if cache is None:
-        return ctx.engine.run_pipeline(name, node, ctx).dest
+        return ctx.engine.run_pipeline(name, node, ctx).value
     pipeline = ctx.engine.get_pipeline(name)
     compiled = cache.get(id(node))
     if compiled is None:
         compiled = pipeline.compile(node, ctx)
         cache[id(node)] = compiled
     pipeline.run_compiled(compiled, ctx)
-    return ctx.dest
+    return ctx.value
 
 
 def render_construct(node: Any, ctx) -> dict:

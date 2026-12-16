@@ -24,7 +24,7 @@ class TestComplexScenarios:
             "in": "/users",
             "do": {
                 "op": "if",
-                "cond": "${?args.item.age >= `18`}",
+                "cond": "${= $(&:/item/age) >= 18}",
                 "then": {"/adults[]": "&:/item"},
             },
         }
@@ -48,9 +48,9 @@ class TestComplexScenarios:
                     {"/disc": "/discount"},
                     {
                         "op": "if",
-                        "cond": "${?dest.disc > `0`}",
-                        "then": {"op": "set", "path": "/result", "value": "${?subtract(dest.base, dest.disc)}"},
-                        "else": {"op": "set", "path": "/result", "value": "${?dest.base}"},
+                        "cond": "${= $(@:/disc) > 0}",
+                        "then": {"op": "set", "path": "/result", "value": "${= $(@:/base) - $(@:/disc)}"},
+                        "else": {"op": "set", "path": "/result", "value": "${@:/base}"},
                     },
                 ],
                 "$select": "/result",
@@ -58,7 +58,7 @@ class TestComplexScenarios:
         }
 
         result = engine.apply(spec, source=source, dest={})
-        # JMESPath subtraction returns number
+        # ${= …} subtraction returns a number
         assert result["final_price"] == 90
 
     def test_multi_step_transformation(self):
@@ -163,7 +163,7 @@ class TestComplexScenarios:
                 {
                     "op": "set",
                     "path": "/total",
-                    "value": "${?add(dest.total, args.order.total)}",
+                    "value": "${= $(@:/total) + $(&:/order/total)}",
                 },
             ],
         }
