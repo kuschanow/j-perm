@@ -219,15 +219,13 @@ class TestCompiledSpecMethods:
         with pytest.raises(RuntimeError, match="no engine attached"):
             compiled.apply(source={}, dest={})
 
-    def test_apply_async_without_engine_raises(self):
+    async def test_apply_async_without_engine_raises(self):
         import asyncio
         engine = build_default_engine()
         compiled = engine.compile([{"op": "set", "path": "/x", "value": 1}])
         compiled._engine = None
         with pytest.raises(RuntimeError, match="no engine attached"):
-            asyncio.get_event_loop().run_until_complete(
-                compiled.apply_async(source={}, dest={})
-            )
+            await compiled.apply_async(source={}, dest={})
 
     def test_attach_engine_returns_self(self):
         engine = build_default_engine()
@@ -244,7 +242,7 @@ class TestCompiledSpecMethods:
         result = compiled.apply(source={}, dest={}, engine=engine)
         assert result == {"x": 99}
 
-    def test_apply_async_with_engine_kwarg(self):
+    async def test_apply_async_with_engine_kwarg(self):
         import asyncio
         engine = build_default_engine()
         compiled = engine.compile([{"op": "set", "path": "/x", "value": 99}])
@@ -253,7 +251,7 @@ class TestCompiledSpecMethods:
         async def run():
             return await compiled.apply_async(source={}, dest={}, engine=engine)
 
-        result = asyncio.get_event_loop().run_until_complete(run())
+        result = await run()
         assert result == {"x": 99}
 
     def test_run_uses_ctx_engine(self):
@@ -564,7 +562,7 @@ class TestApplyCompiledToContext:
         result = engine.apply_compiled_to_context(compiled, ctx)
         assert result == {"x": 5}
 
-    def test_apply_compiled_to_context_async(self):
+    async def test_apply_compiled_to_context_async(self):
         import asyncio
         engine = build_default_engine()
         compiled = engine.compile([{"op": "set", "path": "/x", "value": 5}])
@@ -573,7 +571,7 @@ class TestApplyCompiledToContext:
             ctx = ExecutionContext(source={}, dest={}, engine=engine)
             return await engine.apply_compiled_to_context_async(compiled, ctx)
 
-        result = asyncio.get_event_loop().run_until_complete(run())
+        result = await run()
         assert result == {"x": 5}
 
 
@@ -582,7 +580,7 @@ class TestApplyCompiledToContext:
 # ─────────────────────────────────────────────────────────────────────────────
 
 class TestAsyncCompiled:
-    def test_apply_compiled_async(self):
+    async def test_apply_compiled_async(self):
         import asyncio
         engine = build_default_engine()
         spec = [{"op": "set", "path": "/a", "value": 1}, {"op": "set", "path": "/b", "value": 2}]
@@ -591,10 +589,10 @@ class TestAsyncCompiled:
         async def run():
             return await compiled.apply_async(source={}, dest={})
 
-        result = asyncio.get_event_loop().run_until_complete(run())
+        result = await run()
         assert result == {"a": 1, "b": 2}
 
-    def test_apply_compiled_async_with_foreach(self):
+    async def test_apply_compiled_async_with_foreach(self):
         import asyncio
         engine = build_default_engine()
         spec = [{"op": "foreach", "in": "/items", "as": "i",
@@ -604,7 +602,7 @@ class TestAsyncCompiled:
         async def run():
             return await compiled.apply_async(source={"items": [1, 2, 3]}, dest={})
 
-        result = asyncio.get_event_loop().run_until_complete(run())
+        result = await run()
         assert result == {"last": 3}
 
 
@@ -788,7 +786,7 @@ class TestCompileUnhandledStep:
         reg = ActionTypeRegistry()  # empty — nothing matches
         pipeline = Pipeline(registry=reg)
         ctx = ExecutionContext(source={}, dest={}, engine=engine)
-        with pytest.raises(ValueError, match="unhandled step during compilation"):
+        with pytest.raises(ValueError, match="unhandled step"):
             pipeline.compile([{"op": "set", "path": "/x", "value": 1}], ctx)
 
 
@@ -888,7 +886,7 @@ class TestRunCompiledEdgeCases:
 # ─────────────────────────────────────────────────────────────────────────────
 
 class TestRunCompiledAsyncEdgeCases:
-    def test_async_middleware_in_run_compiled_async(self):
+    async def test_async_middleware_in_run_compiled_async(self):
         import asyncio
         from j_perm import AsyncMiddleware
         called = []
@@ -907,12 +905,12 @@ class TestRunCompiledAsyncEdgeCases:
         async def run():
             return await compiled.apply_async(source={}, dest={})
 
-        result = asyncio.get_event_loop().run_until_complete(run())
+        result = await run()
         assert result == {"x": 1}
         assert len(called) > 0
         engine.main_pipeline._middlewares.clear()
 
-    def test_sync_middleware_in_run_compiled_async(self):
+    async def test_sync_middleware_in_run_compiled_async(self):
         import asyncio
         from j_perm import Middleware
         called = []
@@ -931,12 +929,12 @@ class TestRunCompiledAsyncEdgeCases:
         async def run():
             return await compiled.apply_async(source={}, dest={})
 
-        result = asyncio.get_event_loop().run_until_complete(run())
+        result = await run()
         assert result == {"x": 1}
         assert called
         engine.main_pipeline._middlewares.clear()
 
-    def test_operation_limit_in_run_compiled_async(self):
+    async def test_operation_limit_in_run_compiled_async(self):
         import asyncio
         engine = build_default_engine(limits=Limits(max_operations=0))
         spec = [{"op": "set", "path": "/x", "value": 1}]
@@ -946,9 +944,9 @@ class TestRunCompiledAsyncEdgeCases:
             return await compiled.apply_async(source={}, dest={})
 
         with pytest.raises(RuntimeError, match="Operation limit exceeded"):
-            asyncio.get_event_loop().run_until_complete(run())
+            await run()
 
-    def test_run_compiled_async_no_track_execution(self):
+    async def test_run_compiled_async_no_track_execution(self):
         import asyncio
         engine = build_default_engine()
         reg = ActionTypeRegistry()
@@ -964,10 +962,10 @@ class TestRunCompiledAsyncEdgeCases:
         async def run():
             await pipeline.run_compiled_async(compiled, ctx)
 
-        asyncio.get_event_loop().run_until_complete(run())
+        await run()
         assert ctx.dest == {"x": 5}
 
-    def test_async_handler_in_run_compiled_async(self):
+    async def test_async_handler_in_run_compiled_async(self):
         """AsyncActionHandler (without Compilable) in run_compiled_async."""
         import asyncio
         from j_perm import AsyncActionHandler, AsyncMiddleware
@@ -991,10 +989,10 @@ class TestRunCompiledAsyncEdgeCases:
         async def run():
             await pipeline.run_compiled_async(compiled, ctx)
 
-        asyncio.get_event_loop().run_until_complete(run())
+        await run()
         assert ctx.dest == {"async": True}
 
-    def test_async_compilable_handler_in_run_compiled_async(self):
+    async def test_async_compilable_handler_in_run_compiled_async(self):
         """AsyncActionHandler + Compilable in run_compiled_async uses execute() not execute_compiled()."""
         import asyncio
         from j_perm import AsyncActionHandler
@@ -1023,10 +1021,10 @@ class TestRunCompiledAsyncEdgeCases:
         async def run():
             await pipeline.run_compiled_async(compiled, ctx)
 
-        asyncio.get_event_loop().run_until_complete(run())
+        await run()
         assert ctx.dest == {"async_compilable": True}
 
-    def test_apply_compiled_async_error_logs_lang_stack(self, caplog):
+    async def test_apply_compiled_async_error_logs_lang_stack(self, caplog):
         import asyncio
         engine = build_default_engine()
         spec = [{"op": "copy", "from": "/missing", "path": "/x", "ignore_missing": False}]
@@ -1035,12 +1033,12 @@ class TestRunCompiledAsyncEdgeCases:
         async def run():
             return await compiled.apply_async(source={}, dest={})
 
-        with caplog.at_level(logging.ERROR, logger="j_perm"):
+        with caplog.at_level(logging.DEBUG, logger="j_perm"):
             with pytest.raises(Exception):
-                asyncio.get_event_loop().run_until_complete(run())
+                await run()
         assert any("j-perm execution failed" in r.message for r in caplog.records)
 
-    def test_control_flow_signal_in_run_compiled_async(self):
+    async def test_control_flow_signal_in_run_compiled_async(self):
         import asyncio
         from j_perm.handlers.signals import BreakSignal
         engine = build_default_engine()
@@ -1051,9 +1049,9 @@ class TestRunCompiledAsyncEdgeCases:
             return await compiled.apply_async(source={}, dest={})
 
         with pytest.raises(BreakSignal):
-            asyncio.get_event_loop().run_until_complete(run())
+            await run()
 
-    def test_exception_annotated_in_run_compiled_async(self):
+    async def test_exception_annotated_in_run_compiled_async(self):
         import asyncio
         engine = build_default_engine()
         spec = [{"op": "copy", "from": "/missing", "path": "/x", "ignore_missing": False}]
@@ -1063,10 +1061,10 @@ class TestRunCompiledAsyncEdgeCases:
             return await compiled.apply_async(source={}, dest={})
 
         with pytest.raises(Exception) as exc_info:
-            asyncio.get_event_loop().run_until_complete(run())
+            await run()
         assert hasattr(exc_info.value, '_j_perm_lang_stack')
 
-    def test_trace_logging_in_run_compiled_async(self, caplog):
+    async def test_trace_logging_in_run_compiled_async(self, caplog):
         """trace_logging branch in run_compiled_async (core.py:1127)."""
         import asyncio
         engine = build_default_engine(trace_logging=True)
@@ -1077,11 +1075,11 @@ class TestRunCompiledAsyncEdgeCases:
             return await compiled.apply_async(source={}, dest={})
 
         with caplog.at_level(logging.DEBUG, logger="j_perm"):
-            result = asyncio.get_event_loop().run_until_complete(run())
+            result = await run()
         assert result == {"x": 1}
         assert any("'op': 'set'" in r.message for r in caplog.records)
 
-    def test_pipeline_signal_in_run_compiled_async(self):
+    async def test_pipeline_signal_in_run_compiled_async(self):
         """PipelineSignal.handle() called in run_compiled_async (core.py:1143)."""
         import asyncio
         from j_perm import PipelineSignal, ActionMatcher
@@ -1113,7 +1111,7 @@ class TestRunCompiledAsyncEdgeCases:
             await pipeline.run_compiled_async(compiled, ctx)
             return ctx.dest
 
-        result = asyncio.get_event_loop().run_until_complete(run())
+        result = await run()
         assert result == 99
 
 

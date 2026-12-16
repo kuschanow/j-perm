@@ -22,9 +22,30 @@ from typing import Any, Callable
 # Built-in casters
 # ─────────────────────────────────────────────────────────────────────────────
 
+_TRUE = frozenset({"true", "yes", "on", "1"})
+_FALSE = frozenset({"false", "no", "off", "0", ""})
+
+
+def _to_bool(x: Any) -> bool:
+    """``bool`` caster: strings are parsed, other values use Python truthiness.
+
+    ``"true"/"yes"/"on"/"1"`` → ``True``; ``"false"/"no"/"off"/"0"/""`` →
+    ``False`` (case and surrounding whitespace ignored); any other string is an
+    error rather than silently ``True``.
+    """
+    if isinstance(x, str):
+        s = x.strip().lower()
+        if s in _TRUE:
+            return True
+        if s in _FALSE:
+            return False
+        raise ValueError(f"cannot cast {x!r} to bool")
+    return bool(x)
+
+
 BUILTIN_CASTERS: dict[str, Callable[[Any], Any]] = {
     "int": lambda x: int(x),
     "float": lambda x: float(x),
-    "bool": lambda x: bool(int(x)) if isinstance(x, (int, str)) else bool(x),
+    "bool": _to_bool,
     "str": lambda x: str(x),
 }

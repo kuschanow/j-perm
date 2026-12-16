@@ -48,18 +48,16 @@ class SqlRenderer:
         self.pipeline_name = pipeline_name
 
     def _render_ctx(self, ctx, extra_metadata: dict | None = None):
-        # Render against a scratch dest so the real document is never clobbered,
-        # but expose the real dest under _real_dest so @: pointers inside $val
-        # can still read the document being built.  The active pipeline name is
-        # threaded through metadata so recursion stays in this pipeline.
-        metadata = {
-            **ctx.metadata,
-            "_real_dest": ctx.dest,
-            ACTIVE_PIPELINE_KEY: self.pipeline_name,
-        }
+        # The render pipeline builds ``ctx.value`` (the SQL fragment); the
+        # document stays untouched and ``dest:`` pointers inside ``$val`` read
+        # it as usual.  The active pipeline name is threaded through metadata
+        # so recursion stays in this pipeline.
+        metadata = {**ctx.metadata, ACTIVE_PIPELINE_KEY: self.pipeline_name}
         if extra_metadata:
             metadata.update(extra_metadata)
-        return ctx.copy(new_dest={}, new_metadata=metadata)
+        render_ctx = ctx.copy(new_metadata=metadata)
+        render_ctx.value = {}
+        return render_ctx
 
     def _finalize(self, frag) -> tuple:
         if not is_fragment(frag):
@@ -69,7 +67,7 @@ class SqlRenderer:
     def render(self, query, ctx) -> tuple:
         """Render *query* through the interpreted SQL pipeline."""
         render_ctx = self._render_ctx(ctx)
-        frag = ctx.engine.run_pipeline(self.pipeline_name, query, render_ctx).dest
+        frag = ctx.engine.run_pipeline(self.pipeline_name, query, render_ctx).value
         return self._finalize(frag)
 
     def render_compiled(self, compiled_query, ctx) -> tuple:
@@ -86,7 +84,7 @@ class SqlRenderer:
             setattr(compiled_query, _NODE_CACHE_ATTR, cache)
         render_ctx = self._render_ctx(ctx, {COMPILE_CACHE_KEY: cache})
         ctx.engine.get_pipeline(self.pipeline_name).run_compiled(compiled_query, render_ctx)
-        return self._finalize(render_ctx.dest)
+        return self._finalize(render_ctx.value)
 
     async def render_async(self, query, ctx) -> tuple:
         """Async twin of :meth:`render`.
@@ -103,7 +101,7 @@ class SqlRenderer:
         while True:
             render_ctx = self._render_ctx(ctx, {ASYNC_VALUE_CACHE_KEY: cache})
             try:
-                frag = ctx.engine.run_pipeline(self.pipeline_name, query, render_ctx).dest
+                frag = ctx.engine.run_pipeline(self.pipeline_name, query, render_ctx).value
                 return self._finalize(frag)
             except _NeedAsyncValue as exc:
                 cache[id(exc.node)] = await ctx.engine.process_value_async(exc.node, render_ctx)
@@ -121,7 +119,7 @@ class SqlRenderer:
                 ctx, {COMPILE_CACHE_KEY: node_cache, ASYNC_VALUE_CACHE_KEY: value_cache})
             try:
                 pipeline.run_compiled(compiled_query, render_ctx)
-                return self._finalize(render_ctx.dest)
+                return self._finalize(render_ctx.value)
             except _NeedAsyncValue as exc:
                 value_cache[id(exc.node)] = await ctx.engine.process_value_async(exc.node, render_ctx)
 

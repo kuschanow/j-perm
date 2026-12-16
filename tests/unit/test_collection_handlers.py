@@ -124,8 +124,9 @@ class TestCollectionSync:
         ]
 
     def test_unique_unhashable(self):
-        # Unhashable elements (lists) are always kept.
-        assert ev({"$unique": [[1], [1], [2]]}) == [[1], [1], [2]]
+        # Dicts / lists are compared by value (key order irrelevant).
+        assert ev({"$unique": [[1], [1], [2]]}) == [[1], [2]]
+        assert ev({"$unique": [{"a": 1, "b": 2}, {"b": 2, "a": 1}]}) == [{"a": 1, "b": 2}]
 
     def test_abs(self):
         assert ev({"$abs": -5}) == 5

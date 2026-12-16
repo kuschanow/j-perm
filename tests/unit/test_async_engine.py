@@ -89,7 +89,7 @@ class TestAsyncLeafOps:
 
     async def test_distinct_unhashable(self, aeng):
         r = await run(aeng, {"op": "distinct", "path": "/a"}, dest={"a": [[1], [1], [2]]})
-        assert r == {"a": [[1], [1], [2]]}
+        assert r == {"a": [[1], [2]]}
 
     async def test_assert(self, aeng):
         assert await run(aeng, {"op": "assert", "path": "/x"}, source={"x": 1}) == {}

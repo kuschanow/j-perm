@@ -39,9 +39,12 @@ LEXER_CONFIG = {
                 # $( read-pointer open (balances against ')')
                 {"exact": "$(", "emit": "DOLLAR_LPAREN", "update_meta": {"paren_depth": {"inc": 1}}},
 
-                # pointers: optional prefix, '/', then a letter/_ and path chars
-                {"pattern": "(?:[@&!_]:)?/%{ALPHA}[A-Za-z0-9_./~-]*", "emit": "POINTER"},
-                {"pattern": "(?:[@&!_]:)?/", "emit": "POINTER"},
+                # pointers: optional namespace prefix (``dest:``, ``secrets:``,
+                # ``@:`` ...), '/', then a letter/_ and path chars.  ``name:/``
+                # with no space is always a pointer (write ``f(by: /x)`` with a
+                # space for a named argument).
+                {"pattern": "(?:(?:%{IDENT}|[@&!_]):)?/%{ALPHA}[A-Za-z0-9_./~-]*", "emit": "POINTER"},
+                {"pattern": "(?:(?:%{IDENT}|[@&!_]):)?/", "emit": "POINTER"},
 
                 # numbers
                 {"pattern": "%{DIGIT}+\\.%{DIGIT}+", "emit": "FLOAT"},

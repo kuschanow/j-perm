@@ -84,3 +84,58 @@ def test_resolver_cache_is_bounded():
 def test_without_plugin_prefix_is_a_pointer():
     eng = EngineBuilder().build()
     assert eng.apply({"/r": "${?source.a}"}, source={"a": 1}, dest={}) == {"r": None}
+
+
+# ---- namespaces & sandboxes --------------------------------------------------
+
+def _ns_engine():
+    return EngineBuilder().use(JmesPathPlugin()).add_namespace("secrets").build()
+
+
+def test_host_and_script_namespaces_are_queryable():
+    eng = _ns_engine()
+    spec = [{"op": "namespace", "name": "cache", "value": {"n": 2}},
+            {"/s": "${?secrets.k}", "/c": "${?cache.n}"}]
+    res = eng.apply(spec, source={}, dest={}, namespaces={"secrets": {"k": "K"}})
+    assert res == {"s": "K", "c": 2}
+
+
+def test_root_projection_and_values():
+    eng = _ns_engine()
+    res = eng.apply({"/p": "${?*}"}, source={"a": 1}, dest={},
+                    namespaces={"secrets": {"k": 1}})
+    assert res["p"] == [{"a": 1}, {}, {}, {}, {"k": 1}]
+
+
+def test_roots_mapping_api():
+    from j_perm_jmespath import _Roots
+    ctx = ExecutionContext(source={"a": 1}, dest={}, engine=_ns_engine())
+    roots = _Roots(ctx)
+    assert roots["source"] == {"a": 1} and roots.get("nope", 0) == 0
+    assert dict(roots.items())["source"] == {"a": 1}
+    with pytest.raises(KeyError):
+        roots["nope"]
+
+
+def test_unknown_root_is_null():
+    assert _ns_engine().apply({"/x": "${?nope.a}"}, source={}, dest={}) == {"x": None}
+
+
+def test_sandbox_read_rules_apply_to_queries():
+    from j_perm.errors import AccessDeniedError
+    eng = _ns_engine()
+    deny = {"read": {"deny": ["secrets:"]}}
+    with pytest.raises(AccessDeniedError):
+        eng.apply({"/x": "${?secrets.k}"}, source={}, dest={}, policy=deny)
+    # a query reads whole namespaces: denying part of source denies source
+    with pytest.raises(AccessDeniedError):
+        eng.apply({"/x": "${?source.a}"}, source={"a": 1}, dest={},
+                  policy={"read": {"deny": ["/b"]}})
+    assert eng.apply({"/x": "${?source.a}"}, source={"a": 1}, dest={}, policy=deny) == {"x": 1}
+
+
+def test_template_prefix_restriction():
+    from j_perm.errors import AccessDeniedError
+    with pytest.raises(AccessDeniedError, match="templates"):
+        _ns_engine().apply({"/x": "${?source}"}, source={}, dest={},
+                           policy={"templates": {"deny": ["?"]}})

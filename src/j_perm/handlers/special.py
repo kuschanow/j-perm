@@ -60,12 +60,20 @@ class SpecialResolveHandler(ActionHandler):
     which is a wiring bug.
     """
 
-    def __init__(self, specials: Mapping[str, SpecialFn] | None = None) -> None:
+    def __init__(self, specials: Mapping[str, SpecialFn] | None = None, *,
+                 guard_kind: str | None = "constructs") -> None:
         self._specials: dict[str, SpecialFn] = dict(specials) if specials else {}
+        #: sandbox kind the dispatched key is reported under (``None``: none)
+        self.guard_kind = guard_kind
+
+    def _guard(self, key: str, ctx: ExecutionContext) -> None:
+        if self.guard_kind is not None:
+            ctx.engine.guard(ctx, self.guard_kind, key)
 
     def execute(self, step: Any, ctx: ExecutionContext) -> Any:
         for key, fn in self._specials.items():
             if key in step:
+                self._guard(key, ctx)
                 result = fn(step, ctx)
                 if step.get("$raw") is True:
                     from .signals import RawValueSignal

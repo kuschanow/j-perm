@@ -9,7 +9,7 @@ Tests protection against:
 
 import pytest
 import re
-from j_perm import Limits, build_default_engine
+from j_perm import EngineBuilder, LimitExceededError, LimitValueError, Limits, build_default_engine
 
 
 class TestPowSecurityLimits:
@@ -41,10 +41,10 @@ class TestPowSecurityLimits:
         """$pow raises ValueError when intermediate result exceeds base limit."""
         engine = build_default_engine(limits=Limits(pow_max_base=10000))
 
-        # 10^3 = 1000, then 1000^3 = 1_000_000_000 > 10000
+        # 100^3 = 1_000_000 becomes the base of the next power: > 10000
         with pytest.raises(ValueError, match="exceeds base limit"):
             engine.apply(
-                {"/result": {"$pow": [10, 3, 3]}},
+                {"/result": {"$pow": [100, 3, 3]}},
                 source={},
                 dest={},
             )
@@ -875,3 +875,159 @@ class TestMathAccumulativeLimits:
         )
 
         assert result == {"result": 50}
+
+
+class TestArithmeticBypasses:
+    """Limits that could previously be sidestepped (2.0 audit)."""
+
+    def test_list_doubling_add(self):
+        eng = build_default_engine(limits=Limits(list_max_items=100))
+        with pytest.raises(LimitExceededError, match="list length"):
+            eng.apply([{"/l": [1] * 60}, {"/l": {"$add": [{"$ref": "@:/l"}, {"$ref": "@:/l"}]}}],
+                      source={}, dest={})
+
+    def test_list_mul(self):
+        eng = build_default_engine(limits=Limits(list_max_items=100))
+        with pytest.raises(LimitExceededError, match="List multiplication"):
+            eng.apply({"/l": {"$mul": [[1, 2], 51]}}, source={}, dest={})
+        with pytest.raises(LimitExceededError, match="List multiplication"):
+            eng.apply({"/l": {"$mul": [51, [1, 2]]}}, source={}, dest={})
+        assert eng.apply({"/l": {"$mul": [[1], 3]}}, source={}, dest={}) == {"l": [1, 1, 1]}
+
+    def test_string_add_checked_before_building(self):
+        eng = build_default_engine(limits=Limits(add_max_string_result=5))
+        with pytest.raises(LimitValueError, match="string length 6"):
+            eng.apply({"/s": {"$add": ["abc", "def"]}}, source={}, dest={})
+
+    def test_pow_result_checked_before_computing(self):
+        eng = build_default_engine()
+        with pytest.raises(LimitValueError, match="Power result"):
+            eng.apply({"/r": {"$pow": [10, 16]}}, source={}, dest={})
+        assert eng.apply({"/r": {"$pow": [10, 15]}}, source={}, dest={}) == {"r": 10 ** 15}
+        assert eng.apply({"/r": {"$pow": [2, -2]}}, source={}, dest={}) == {"r": 0.25}
+
+    def test_pow_huge_intermediate_message_is_short(self):
+        eng = build_default_engine(limits=Limits(pow_max_base=1e6, pow_max_result=1e300))
+        with pytest.raises(LimitValueError, match=r"~1e"):
+            eng.apply({"/r": {"$pow": [1000, 30, 2]}}, source={}, dest={})
+
+    def test_pow_negative_base_fractional_exponent(self):
+        eng = build_default_engine()
+        with pytest.raises(ValueError, match="not a real number"):
+            eng.apply({"/r": {"$pow": [-8, 0.5]}}, source={}, dest={})
+        assert eng.apply({"/r": {"$pow": [-2, 3.0]}}, source={}, dest={}) == {"r": -8.0}
+
+    def test_str_replace_empty_old(self):
+        eng = build_default_engine(limits=Limits(str_max_replace_result=50))
+        with pytest.raises(LimitValueError, match="Replace operation"):
+            eng.apply({"/s": {"$str_replace": {"string": "x" * 20, "old": "", "new": "abc"}}},
+                      source={}, dest={})
+
+    def test_regex_replace_result_limit(self):
+        eng = build_default_engine(limits=Limits(str_max_replace_result=50))
+        spec = {"/s": {"$regex_replace": {"pattern": "", "replacement": "abc", "string": "x" * 20}}}
+        with pytest.raises(LimitValueError, match=r"\$regex_replace result"):
+            eng.apply(spec, source={}, dest={})
+        spec = {"/s": {"$regex_replace": {"pattern": "y", "replacement": "", "string": "x" * 60}}}
+        with pytest.raises(LimitValueError, match=r"\$regex_replace result"):
+            eng.apply(spec, source={}, dest={})
+
+    def test_regex_replace_semantics(self):
+        eng = build_default_engine()
+        r = lambda **kw: eng.apply({"/s": {"$regex_replace": kw}}, source={}, dest={})["s"]
+        assert r(pattern=r"(\w+)@(\w+)", replacement=r"\2 at \1", string="me@host") == "host at me"
+        assert r(pattern=r"\d", replacement="#", string="a1b2c3", count=2) == "a#b#c3"
+        assert r(pattern="x*", replacement="-", string="abxc") == "-a-b--c-"
+
+    def test_regex_findall_limit_and_groups(self):
+        eng = build_default_engine(limits=Limits(regex_max_matches=3))
+        f = lambda **kw: eng.apply({"/s": {"$regex_findall": kw}}, source={}, dest={})["s"]
+        with pytest.raises(LimitValueError, match="more than 3 matches"):
+            f(pattern=r"\d", string="12345")
+        assert f(pattern=r"(\d)x", string="1x2y") == ["1"]
+        assert f(pattern=r"(\d)(x)?", string="1x2") == [["1", "x"], ["2", ""]]
+
+    async def test_async_twins_use_same_limits(self):
+        eng = EngineBuilder(limits=Limits(list_max_items=10, regex_max_matches=2,
+                                          str_max_replace_result=5)).build_async()
+        with pytest.raises(LimitValueError):
+            await eng.apply_async({"/l": {"$mul": [[1], 11]}}, source={}, dest={})
+        with pytest.raises(LimitValueError):
+            await eng.apply_async({"/l": {"$add": [[1] * 6, [1] * 6]}}, source={}, dest={})
+        with pytest.raises(LimitValueError):
+            await eng.apply_async({"/l": {"$pow": [10, 16]}}, source={}, dest={})
+        with pytest.raises(LimitValueError):
+            await eng.apply_async(
+                {"/l": {"$regex_findall": {"pattern": "a", "string": "aaa"}}}, source={}, dest={})
+        with pytest.raises(LimitValueError):
+            await eng.apply_async({"/l": {"$regex_replace": {
+                "pattern": "", "replacement": "zz", "string": "abc"}}}, source={}, dest={})
+
+
+def test_limit_errors_share_a_base_class():
+    from j_perm import JPermError, LimitRecursionError, LimitRuntimeError, LimitTimeoutError
+    for cls, builtin in ((LimitValueError, ValueError), (LimitRuntimeError, RuntimeError),
+                         (LimitRecursionError, RecursionError), (LimitTimeoutError, TimeoutError)):
+        assert issubclass(cls, LimitExceededError) and issubclass(cls, builtin)
+        assert issubclass(cls, JPermError)
+    eng = build_default_engine(limits=Limits(max_operations=3))
+    with pytest.raises(LimitExceededError) as ei:
+        eng.apply([{"/a": 1}] * 10, source={}, dest={})
+    assert ei.value.j_perm_stack
+
+
+BOMB = """
+a: &a ["x","x","x","x","x","x","x","x","x"]
+b: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]
+c: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b]
+d: &d [*c,*c,*c,*c,*c,*c,*c,*c,*c]
+e: &e [*d,*d,*d,*d,*d,*d,*d,*d,*d]
+f: &f [*e,*e,*e,*e,*e,*e,*e,*e,*e]
+g: &g [*f,*f,*f,*f,*f,*f,*f,*f,*f]
+h: &h [*g,*g,*g,*g,*g,*g,*g,*g,*g]
+"""
+
+
+class TestDeserializeLimits:
+    def test_yaml_alias_bomb_is_rejected_fast(self):
+        import time
+        eng = build_default_engine()
+        t = time.perf_counter()
+        with pytest.raises(LimitValueError, match="expands to more than"):
+            eng.apply({"op": "deserialize", "value": BOMB, "format": "yaml", "path": "/d",
+                       "default": None}, source={}, dest={})
+        assert time.perf_counter() - t < 5
+
+    def test_yaml_aliases_are_unshared(self):
+        eng = build_default_engine()
+        res = eng.apply({"op": "deserialize", "value": "a: &x {k: 1}\nb: *x\n",
+                         "format": "yaml", "path": "/d"}, source={}, dest={})
+        assert res == {"d": {"a": {"k": 1}, "b": {"k": 1}}}
+        assert res["d"]["a"] is not res["d"]["b"]
+
+    async def test_async_alias_bomb(self):
+        eng = EngineBuilder(limits=Limits(deserialize_max_nodes=50)).build_async()
+        with pytest.raises(LimitValueError):
+            await eng.apply_async({"op": "deserialize", "value": BOMB, "format": "yaml",
+                                   "path": "/d"}, source={}, dest={})
+
+
+DEEP = 'def f(n) { if $(&:/n) <= 0 { return 0 }; return 1 + f($(&:/n) - 1) }; /r = f(%d)'
+
+
+class TestFunctionDepth:
+    def test_default_limit_is_reachable(self):
+        eng = build_default_engine()
+        assert eng.apply(DEEP % 49, source={}, dest={}) == {"r": 49}
+        with pytest.raises(LimitExceededError, match="exceeded maximum"):
+            eng.apply(DEEP % 60, source={}, dest={})
+
+    def test_python_stack_exhaustion_is_a_limit_error(self):
+        eng = build_default_engine(limits=Limits(max_function_recursion_depth=100_000))
+        with pytest.raises(LimitExceededError, match="Python stack"):
+            eng.apply(DEEP % 5000, source={}, dest={})
+
+    async def test_python_stack_exhaustion_async(self):
+        eng = EngineBuilder(limits=Limits(max_function_recursion_depth=100_000)).build_async()
+        with pytest.raises(LimitExceededError, match="Python stack"):
+            await eng.apply_async(DEEP % 5000, source={}, dest={})

@@ -24,12 +24,14 @@ Execution flow (``Engine.apply`` entry point)::
 
 from __future__ import annotations
 
+from .errors import JPermError, LimitRuntimeError, LimitRecursionError
+
 import copy
 import inspect
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Callable, List, Optional, Tuple, Union
+from typing import Any, Callable, List, Mapping, Optional, Tuple, Union
 
 _log = logging.getLogger("j_perm")
 _log_values = logging.getLogger("j_perm.values")
@@ -96,28 +98,96 @@ def _tuples_to_lists(obj: Any) -> Any:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-@dataclass
 class ExecutionContext:
     """Shared mutable state threaded through an entire ``apply`` call.
 
+    The data a script works with lives in *namespaces* (see
+    :mod:`j_perm.namespaces`).  Their roots are stored in two places:
+
+    * ``frame`` — roots that follow the evaluation context (namespace scope
+      ``"context"`` / ``"frame"``): every :meth:`copy` gets its own dict, so a
+      copy can rebind a root (``new_dest=…``) without touching its parent.
+    * ``shared`` — roots of ``"run"``-scoped namespaces, one dict for the
+      whole run, shared by every copy.
+
+    The built-in namespaces keep their classic accessors: ``source``,
+    ``dest``, ``temp`` and ``temp_read_only`` (= ``args``) read and write
+    ``frame["source"]`` and so on.
+
     Attributes:
-        source: Read-only input document (normalized at Engine.apply time).
-        dest: The document being built; mutated by each handler in sequence.
-        engine: Back-reference to the owning Engine (gives access to
-                ``process_value``, ``run_pipeline``, ``engine.resolver``,
-                ``engine.processor``, etc.).
-        metadata: Arbitrary dict for passing side-channel data between
-                  stages/middlewares/handlers within one ``apply`` call.
-        temp_read_only: Arbitrary dict for sharing data that must not be mutated by handlers. Useful for things like function arguments.
-        temp: Arbitrary dict for sharing data that may be mutated by handlers, but should not appear in the final output.
+        engine:   back-reference to the owning :class:`Engine`.
+        metadata: side-channel data for stages / middlewares / handlers
+                  within one run (sandboxes, call stacks, counters …).
     """
 
-    source: Any
-    dest: Any
-    engine: 'Engine'
-    metadata: dict[str, Any] = field(default_factory=dict)
-    temp_read_only: dict[str, Any] = field(default_factory=dict)
-    temp: dict[str, Any] = field(default_factory=dict)
+    def __init__(
+            self,
+            source: Any = None,
+            dest: Any = None,
+            engine: 'Engine' = None,  # type: ignore[assignment]
+            metadata: Optional[dict[str, Any]] = None,
+            temp_read_only: Optional[dict[str, Any]] = None,
+            temp: Optional[dict[str, Any]] = None,
+            *,
+            frame: Optional[dict[str, Any]] = None,
+            shared: Optional[dict[str, Any]] = None,
+    ) -> None:
+        self.engine = engine
+        self.metadata: dict[str, Any] = {} if metadata is None else metadata
+        if frame is None:
+            frame = {
+                "source": source,
+                "dest": dest,
+                "args": {} if temp_read_only is None else temp_read_only,
+                "temp": {} if temp is None else temp,
+            }
+        self.frame: dict[str, Any] = frame
+        self.shared: dict[str, Any] = {} if shared is None else shared
+        #: what a ``builds="value"`` pipeline is building (the value being
+        #: evaluated); not a namespace — ``dest`` stays the real document.
+        self.value: Any = None
+
+    # -- classic accessors (built-in namespaces) -----------------------------
+
+    @property
+    def source(self) -> Any:
+        """Root of ``source:`` — the input document."""
+        return self.frame.get("source")
+
+    @source.setter
+    def source(self, value: Any) -> None:
+        self.frame["source"] = value
+
+    @property
+    def dest(self) -> Any:
+        """Root of ``dest:`` — the document being built (and, inside a value
+        evaluation, the value being built)."""
+        return self.frame.get("dest")
+
+    @dest.setter
+    def dest(self, value: Any) -> None:
+        self.frame["dest"] = value
+
+    @property
+    def temp(self) -> Any:
+        """Root of ``temp:`` — scratch data, not part of the result."""
+        return self.frame.get("temp")
+
+    @temp.setter
+    def temp(self, value: Any) -> None:
+        self.frame["temp"] = value
+
+    @property
+    def temp_read_only(self) -> Any:
+        """Root of ``args:`` — function arguments and loop variables."""
+        return self.frame.get("args")
+
+    @temp_read_only.setter
+    def temp_read_only(self, value: Any) -> None:
+        self.frame["args"] = value
+
+    def __repr__(self) -> str:
+        return f"ExecutionContext(frame={list(self.frame)}, shared={list(self.shared)})"
 
     def copy(
             self,
@@ -132,21 +202,44 @@ class ExecutionContext:
             deepcopy_metadata: bool = False,
             deepcopy_temp_read_only: bool = False,
             deepcopy_temp: bool = False,
+            *,
+            new_call: bool = False,
+            new_value: Any = None,
     ) -> ExecutionContext:
         """Return a copy of this context with optional overrides.
+
+        The copy gets its own ``frame`` (other roots are inherited by
+        reference) and shares ``shared``.  ``new_call=True`` starts a function
+        call: roots of ``"frame"``-scoped namespaces start fresh (the
+        built-in ``args`` is then set from *new_temp_read_only*).
 
         Handy for preparing an isolated sub-context before calling
         ``Engine.run_pipeline`` (e.g. ``ctx.copy(deepcopy_dest=True)`` so the
         named pipeline cannot mutate the caller's document).
         """
-        return ExecutionContext(
-            source=new_source if new_source is not None else (copy.deepcopy(self.source) if deepcopy_source else self.source),
-            dest=new_dest if new_dest is not None else (copy.deepcopy(self.dest) if deepcopy_dest else self.dest),
-            engine=new_engine if new_engine is not None else self.engine,
-            metadata=new_metadata if new_metadata is not None else (copy.deepcopy(self.metadata) if deepcopy_metadata else self.metadata),
-            temp_read_only=new_temp_read_only if new_temp_read_only is not None else (copy.deepcopy(self.temp_read_only) if deepcopy_temp_read_only else self.temp_read_only),
-            temp=new_temp if new_temp is not None else (copy.deepcopy(self.temp) if deepcopy_temp else self.temp),
-        )
+        frame = dict(self.frame)
+        engine = new_engine if new_engine is not None else self.engine
+        if new_call and engine is not None:
+            for ns in engine.namespaces.namespaces:
+                if ns.scope == "frame":
+                    frame[ns.name] = ns.fresh()
+
+        def pick(key: str, new: Any, deep: bool) -> None:
+            if new is not None:
+                frame[key] = new
+            elif deep:
+                frame[key] = copy.deepcopy(frame.get(key))
+
+        pick("source", new_source, deepcopy_source)
+        pick("dest", new_dest, deepcopy_dest)
+        pick("args", new_temp_read_only, deepcopy_temp_read_only)
+        pick("temp", new_temp, deepcopy_temp)
+        metadata = new_metadata if new_metadata is not None else (
+            copy.deepcopy(self.metadata) if deepcopy_metadata else self.metadata)
+        clone = ExecutionContext(engine=engine, metadata=metadata, frame=frame,
+                                 shared=self.shared)
+        clone.value = new_value if new_value is not None else self.value
+        return clone
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -463,7 +556,7 @@ class PipelineSignal(Exception):
             def __init__(self, value):
                 self.value = value
             def handle(self, ctx):
-                ctx.dest = self.value
+                ctx.value = self.value   # (in a value pipeline)
                 raise self          # propagate → process_value catches & breaks
 
     Example — a signal that silently mutates ctx without propagating::
@@ -695,17 +788,21 @@ class ActionTypeRegistry:
                         append handler          # fallback
                     if exclusive and list non-empty → break
         """
-        handlers: List[ActionHandler] = []
+        return [node.handler for node in self.resolve_nodes(step)]
+
+    def resolve_nodes(self, step: Any) -> List['ActionNode']:
+        """Like :meth:`resolve`, but returns the selected nodes (with names)."""
+        handlers: List[ActionNode] = []
         for node in sorted(self._nodes, key=lambda n: n.priority, reverse=True):
             if node.matcher.matches(step):
                 node_resolved = False
                 if node.children is not None:
-                    sub = node.children.resolve(step)
+                    sub = node.children.resolve_nodes(step)
                     if sub:
                         handlers.extend(sub)
                         node_resolved = True
                 if not node_resolved and node.handler is not None:
-                    handlers.append(node.handler)
+                    handlers.append(node)
                 if node.exclusive and handlers:
                     break
         return handlers
@@ -830,12 +927,27 @@ class CompiledSpec:
         await pipeline.run_compiled_async(self, ctx)
         return copy.deepcopy(ctx.dest)
 
+    def run_body(self, ctx: 'ExecutionContext') -> Any:
+        """Like :meth:`run`, but returns ``ctx.dest`` itself (no copy) — for
+        compound handlers whose body updates the document they are building."""
+        pipeline = self._pipeline if self._pipeline is not None else ctx.engine.main_pipeline
+        pipeline.run_compiled(self, ctx)
+        return ctx.dest
+
+    async def run_body_async(self, ctx: 'ExecutionContext') -> Any:
+        """Async :meth:`run_body`."""
+        pipeline = self._pipeline if self._pipeline is not None else ctx.engine.main_pipeline
+        await pipeline.run_compiled_async(self, ctx)
+        return ctx.dest
+
     def apply(
             self,
             *,
             source: Any,
             dest: Any,
             engine: Optional['Engine'] = None,
+            namespaces: Optional[Mapping[str, Any]] = None,
+            policy: Optional[Mapping[str, Any]] = None,
     ) -> Any:
         """Execute the compiled script with the given *source* and *dest*.
 
@@ -854,7 +966,7 @@ class CompiledSpec:
                 "CompiledSpec has no engine attached. "
                 "Call attach_engine() or pass engine= to apply()."
             )
-        return eng.apply_compiled(self, source=source, dest=dest)
+        return eng.apply_compiled(self, source=source, dest=dest, namespaces=namespaces, policy=policy)
 
     async def apply_async(
             self,
@@ -862,6 +974,8 @@ class CompiledSpec:
             source: Any,
             dest: Any,
             engine: Optional['Engine'] = None,
+            namespaces: Optional[Mapping[str, Any]] = None,
+            policy: Optional[Mapping[str, Any]] = None,
     ) -> Any:
         """Async version of :meth:`apply`."""
         eng = engine or self._engine
@@ -870,7 +984,7 @@ class CompiledSpec:
                 "CompiledSpec has no engine attached. "
                 "Call attach_engine() or pass engine= to apply_async()."
             )
-        return await eng.apply_compiled_async(self, source=source, dest=dest)
+        return await eng.apply_compiled_async(self, source=source, dest=dest, namespaces=namespaces, policy=policy)
 
     def attach_engine(self, engine: 'Engine') -> 'CompiledSpec':
         """Set the engine reference and return *self* for chaining."""
@@ -898,6 +1012,25 @@ class CompiledSpec:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+def _count_operation(ctx: ExecutionContext) -> None:
+    """Count one executed operation against ``engine.max_operations``.
+
+    The counter is one shared ``[n]`` cell per run, so copies of the metadata
+    (value evaluation, parallel branches) all count towards the same limit.
+    """
+    md = ctx.metadata
+    cell = md.get('_operation_count')
+    if cell is None:
+        cell = md['_operation_count'] = [0]
+    cell[0] += 1
+    max_ops = getattr(ctx.engine, 'max_operations', float('inf'))
+    if cell[0] > max_ops:
+        raise LimitRuntimeError(
+            f"Operation limit exceeded: {cell[0]} operations executed, "
+            f"maximum allowed is {max_ops}"
+        )
+
+
 class Pipeline:
     """Self-contained step processor: stages → middlewares → dispatch.
 
@@ -916,7 +1049,7 @@ class Pipeline:
             step = middleware chain …
             handlers = self.registry.resolve(step)
             for handler in handlers:
-                ctx.dest = handler.execute(step, ctx)
+                ctx.<builds> = handler.execute(step, ctx)   # dest or value
     """
 
     def __init__(
@@ -926,11 +1059,34 @@ class Pipeline:
             stages: Optional[StageRegistry] = None,
             middlewares: Optional[List[Middleware]] = None,
             track_execution: bool = False,
+            guard_kind: Optional[str] = None,
+            count_operations: bool = True,
+            builds: str = "dest",
     ) -> None:
+        if builds not in ("dest", "value"):
+            raise ValueError(f'Pipeline(builds=...) must be "dest" or "value", got {builds!r}')
+        self.builds = builds
+        """What the steps build: ``"dest"`` (the document — operations) or
+        ``"value"`` (``ctx.value`` — value evaluation, rendering).  Each
+        handler's return value is stored there."""
+        self.count_operations = count_operations
+        """Count executed steps against ``engine.max_operations`` (off for the
+        value pipeline: evaluating a value is part of the step that asked)."""
+        self.guard_kind = guard_kind
+        """Sandbox kind each step is reported under (the name of the node that
+        handles it); ``None`` — steps of this pipeline are not checked."""
         self.registry = registry or ActionTypeRegistry()
         self.stages = stages or StageRegistry()
         self._middlewares = list(middlewares) if middlewares else []
         self.track_execution = track_execution
+
+    def _before(self, step: Any, ctx: ExecutionContext) -> None:
+        """Per-handler checks: operation limit and sandbox."""
+        if self.count_operations:
+            _count_operation(ctx)
+        if self.guard_kind is not None and ctx.metadata.get("_policies"):
+            for node in self.registry.resolve_nodes(step):
+                ctx.engine.guard(ctx, self.guard_kind, node.name)
 
     # -- registration -------------------------------------------------------
 
@@ -958,17 +1114,8 @@ class Pipeline:
 
             handlers = self.registry.resolve(step)
             if not handlers:
-                raise ValueError(f"unhandled step: {step!r}")
+                raise UnknownStepError(step, self.registry)
             for handler in handlers:
-                # Increment operation counter
-                ctx.metadata['_operation_count'] = ctx.metadata.get('_operation_count', 0) + 1
-                max_ops = getattr(ctx.engine, 'max_operations', float('inf'))
-                if ctx.metadata['_operation_count'] > max_ops:
-                    raise RuntimeError(
-                        f"Operation limit exceeded: {ctx.metadata['_operation_count']} operations executed, "
-                        f"maximum allowed is {max_ops}"
-                    )
-
                 # Track language-level execution stack
                 if self.track_execution:
                     lang_stack = ctx.metadata.setdefault(_LANG_EXEC_STACK_KEY, [])
@@ -981,7 +1128,8 @@ class Pipeline:
                     lang_stack = None
 
                 try:
-                    ctx.dest = handler.execute(step, ctx)
+                    self._before(step, ctx)
+                    setattr(ctx, self.builds, handler.execute(step, ctx))
                 except PipelineSignal as sig:
                     sig.handle(ctx)
                 except ControlFlowSignal:
@@ -1019,17 +1167,8 @@ class Pipeline:
 
             handlers = self.registry.resolve(step)
             if not handlers:
-                raise ValueError(f"unhandled step: {step!r}")
+                raise UnknownStepError(step, self.registry)
             for handler in handlers:
-                # Increment operation counter
-                ctx.metadata['_operation_count'] = ctx.metadata.get('_operation_count', 0) + 1
-                max_ops = getattr(ctx.engine, 'max_operations', float('inf'))
-                if ctx.metadata['_operation_count'] > max_ops:
-                    raise RuntimeError(
-                        f"Operation limit exceeded: {ctx.metadata['_operation_count']} operations executed, "
-                        f"maximum allowed is {max_ops}"
-                    )
-
                 # Track language-level execution stack
                 if self.track_execution:
                     lang_stack = ctx.metadata.setdefault(_LANG_EXEC_STACK_KEY, [])
@@ -1042,11 +1181,12 @@ class Pipeline:
                     lang_stack = None
 
                 try:
+                    self._before(step, ctx)
                     # Check if handler is async
                     if isinstance(handler, AsyncActionHandler):
-                        ctx.dest = await handler.execute(step, ctx)
+                        setattr(ctx, self.builds, await handler.execute(step, ctx))
                     else:
-                        ctx.dest = handler.execute(step, ctx)
+                        setattr(ctx, self.builds, handler.execute(step, ctx))
                 except PipelineSignal as sig:
                     sig.handle(ctx)
                 except ControlFlowSignal:
@@ -1086,7 +1226,7 @@ class Pipeline:
         for step in steps:
             handlers = self.registry.resolve(step)
             if not handlers:
-                raise ValueError(f"unhandled step during compilation: {step!r}")
+                raise UnknownStepError(step, self.registry)
 
             nested: dict[str, CompiledSpec] = {}
             for handler in handlers:
@@ -1120,14 +1260,6 @@ class Pipeline:
                 step = mw.process(step, ctx)
 
             for handler in compiled_step.handlers:
-                ctx.metadata['_operation_count'] = ctx.metadata.get('_operation_count', 0) + 1
-                max_ops = getattr(ctx.engine, 'max_operations', float('inf'))
-                if ctx.metadata['_operation_count'] > max_ops:
-                    raise RuntimeError(
-                        f"Operation limit exceeded: {ctx.metadata['_operation_count']} operations executed, "
-                        f"maximum allowed is {max_ops}"
-                    )
-
                 if self.track_execution:
                     lang_stack = ctx.metadata.setdefault(_LANG_EXEC_STACK_KEY, [])
                     repr_max = getattr(ctx.engine, 'trace_repr_max', 200)
@@ -1139,10 +1271,11 @@ class Pipeline:
                     lang_stack = None
 
                 try:
+                    self._before(step, ctx)
                     if isinstance(handler, Compound) and compiled_step.nested:
-                        ctx.dest = handler.execute_compiled(step, ctx, compiled_step.nested)
+                        setattr(ctx, self.builds, handler.execute_compiled(step, ctx, compiled_step.nested))
                     else:
-                        ctx.dest = handler.execute(step, ctx)
+                        setattr(ctx, self.builds, handler.execute(step, ctx))
                 except PipelineSignal as sig:
                     sig.handle(ctx)
                 except ControlFlowSignal:
@@ -1167,14 +1300,6 @@ class Pipeline:
                     step = mw.process(step, ctx)
 
             for handler in compiled_step.handlers:
-                ctx.metadata['_operation_count'] = ctx.metadata.get('_operation_count', 0) + 1
-                max_ops = getattr(ctx.engine, 'max_operations', float('inf'))
-                if ctx.metadata['_operation_count'] > max_ops:
-                    raise RuntimeError(
-                        f"Operation limit exceeded: {ctx.metadata['_operation_count']} operations executed, "
-                        f"maximum allowed is {max_ops}"
-                    )
-
                 if self.track_execution:
                     lang_stack = ctx.metadata.setdefault(_LANG_EXEC_STACK_KEY, [])
                     repr_max = getattr(ctx.engine, 'trace_repr_max', 200)
@@ -1186,12 +1311,13 @@ class Pipeline:
                     lang_stack = None
 
                 try:
+                    self._before(step, ctx)
                     if isinstance(handler, Compound) and compiled_step.nested:
-                        ctx.dest = await handler.execute_compiled_async(step, ctx, compiled_step.nested)
+                        setattr(ctx, self.builds, await handler.execute_compiled_async(step, ctx, compiled_step.nested))
                     elif isinstance(handler, AsyncActionHandler):
-                        ctx.dest = await handler.execute(step, ctx)
+                        setattr(ctx, self.builds, await handler.execute(step, ctx))
                     else:
-                        ctx.dest = handler.execute(step, ctx)
+                        setattr(ctx, self.builds, handler.execute(step, ctx))
                 except PipelineSignal as sig:
                     sig.handle(ctx)
                 except ControlFlowSignal:
@@ -1236,6 +1362,106 @@ class UnescapeRule:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+class UnknownStepError(JPermError, ValueError):
+    """No handler matches a step — usually a typo in ``op`` or a ``$``-key."""
+
+    def __init__(self, step: Any, registry: "ActionTypeRegistry") -> None:
+        import difflib
+        hint = ""
+        name = None
+        if isinstance(step, dict):
+            if isinstance(step.get("op"), str):
+                name = step["op"]
+            else:
+                name = next((k for k in step if isinstance(k, str) and k.startswith("$")), None)
+        if name is not None:
+            known = sorted({n.name for n in registry._nodes} |
+                           {"$" + n.name for n in registry._nodes})
+            close = difflib.get_close_matches(name, known, n=1)
+            if close:
+                hint = f" (did you mean {close[0]!r}?)"
+        super().__init__(f"unhandled step: {_repr_step(step, max_len=200)}{hint}")
+        self.step = step
+
+
+def _annotate_failure(e: BaseException) -> None:
+    """Expose the language call stack of a failed run on the exception.
+
+    Sets the public ``e.j_perm_stack`` (list of steps, outermost first), adds a
+    traceback note on Python 3.11+, and logs it at ``DEBUG`` on the ``j_perm``
+    logger.  Errors are *not* logged at ``ERROR``: the caller decides whether a
+    raised exception is a failure worth reporting.
+    """
+    stack = getattr(e, "_j_perm_lang_stack", None)
+    if not stack or getattr(e, "j_perm_stack", None) is not None:
+        return
+    text = _format_lang_stack(stack)
+    try:
+        e.j_perm_stack = list(stack)  # type: ignore[attr-defined]
+    except AttributeError:  # pragma: no cover - exceptions with __slots__
+        return
+    if hasattr(e, "add_note"):
+        e.add_note("j-perm language call stack (innermost last):\n" + text)
+    _log.debug("j-perm execution failed: %s: %s\nLanguage call stack (innermost last):\n%s",
+               type(e).__name__, e, text)
+
+
+_LITERAL_KEY = "_literal"
+_FROZEN_KEY = "_frozen"
+
+
+class FrozenValue:
+    """A value that must not be evaluated again (``$literal`` in *expand* mode).
+
+    The value pipeline treats it as an opaque leaf; the outermost
+    ``process_value`` unwraps it.  Internal — never visible to handlers that
+    receive fully processed values.
+    """
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+    def __eq__(self, other: Any) -> bool:
+        return isinstance(other, FrozenValue) and other.value == self.value
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __repr__(self) -> str:
+        return f"FrozenValue({self.value!r})"
+
+
+def _unfreeze(v: Any) -> Any:
+    if isinstance(v, FrozenValue):
+        return v.value
+    if isinstance(v, list):
+        return [_unfreeze(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _unfreeze(x) for k, x in v.items()}
+    return v
+
+
+class DeferredValue:
+    """A value-pipeline result that still has to be evaluated.
+
+    ``process_value`` evaluates every value in **one pass**: whatever a handler
+    returns is final, so data read from ``source``/``dest`` is never interpreted
+    as a spec.  A handler that turns *spec text* into a construct (``${= …}``)
+    returns ``DeferredValue(construct, finish)`` instead; ``process_value`` then
+    evaluates *construct* and applies ``finish(result)`` if given.
+    """
+
+    __slots__ = ("value", "finish")
+
+    def __init__(self, value: Any, finish: Optional[Callable[[Any], Any]] = None) -> None:
+        self.value = value
+        self.finish = finish
+
+    def __repr__(self) -> str:
+        return f"DeferredValue({self.value!r})"
+
+
 class Engine:
     """Top-level orchestrator.  Holds the resolver and all pipelines, creates
     execution contexts, and owns the value-stabilisation loop.
@@ -1268,14 +1494,27 @@ class Engine:
             unescape_rules: Optional[List[UnescapeRule]] = None,
             custom_functions: Optional[dict[str, Callable]] = None,
             max_operations: int = 1_000_000,
-            max_function_recursion_depth: int = 100,
+            max_function_recursion_depth: int = 50,
             trace_logging: bool = False,
             trace_repr_max: Optional[int] = 200,
+            literal_data: bool = False,
+            namespaces: Optional[Any] = None,
+            restrictions: Optional[Mapping[str, Any]] = None,
     ) -> None:
+        from .namespaces import NamespaceTable
+        self.namespaces = namespaces if namespaces is not None else NamespaceTable()
+        """:class:`~j_perm.namespaces.NamespaceTable` — the addressable data areas."""
+        self.restrictions: dict[str, Any] = dict(restrictions or {})
+        """kind → :class:`~j_perm.sandbox.Restriction` usable in sandboxes."""
         self.resolver = resolver
+        self.literal_data = literal_data
+        """``True`` → values are evaluated in one pass (data is never interpreted)."""
         self.processor = processor
         self.main_pipeline = main_pipeline
         self.value_pipeline = value_pipeline
+        # the value pipeline always builds ``ctx.value`` (never the document)
+        if value_pipeline is not None:
+            value_pipeline.builds = "value"
         self.value_max_depth = value_max_depth
         self.max_operations = max_operations
         self.max_function_recursion_depth = max_function_recursion_depth
@@ -1289,6 +1528,21 @@ class Engine:
         """
         for name, func in (custom_functions or {}).items():
             setattr(self, name, func)
+
+    # -- sandbox ------------------------------------------------------------
+
+    def guard(self, ctx: ExecutionContext, kind: str, subject: Any) -> None:
+        """Raise :class:`~j_perm.errors.AccessDeniedError` if an active sandbox
+        does not allow *subject* of *kind*.  Free when no sandbox is active."""
+        policies = ctx.metadata.get("_policies")
+        if policies:
+            for policy in policies:
+                policy.check(self, kind, subject)
+
+    def guard_path(self, ctx: ExecutionContext, access: str, namespace: Any, path: str) -> None:
+        """:meth:`guard` for a pointer access (*access* is ``read`` / ``write``)."""
+        if ctx.metadata.get("_policies"):
+            self.guard(ctx, access, (namespace, path))
 
     # -- registration -------------------------------------------------------
 
@@ -1335,7 +1589,9 @@ class Engine:
             compiled._engine = self
         return compiled
 
-    def apply_compiled(self, compiled: CompiledSpec, *, source: Any, dest: Any) -> Any:
+    def apply_compiled(self, compiled: CompiledSpec, *, source: Any, dest: Any,
+                       namespaces: Optional[Mapping[str, Any]] = None,
+                       policy: Optional[Mapping[str, Any]] = None) -> Any:
         """Execute a :class:`CompiledSpec` with the given *source* and *dest*.
 
         Equivalent to :meth:`apply` but skips stage processing and matcher
@@ -1346,53 +1602,33 @@ class Engine:
         """
         from .handlers.signals import ExitSignal
 
-        ctx = ExecutionContext(
-            source=_tuples_to_lists(source),
-            dest=copy.deepcopy(dest),
-            engine=self,
-        )
+        ctx = self.make_context(source=source, dest=dest, namespaces=namespaces, policy=policy)
         try:
             self.main_pipeline.run_compiled(compiled, ctx)
         except ExitSignal:
             pass  # $exit — clean, error-free early termination
         except Exception as e:
             if not isinstance(e, (PipelineSignal, ControlFlowSignal)):
-                lang_stack = getattr(e, '_j_perm_lang_stack', None)
-                if lang_stack:
-                    _log.error(
-                        "j-perm execution failed: %s: %s\n"
-                        "Language call stack (innermost last):\n%s",
-                        type(e).__name__, e,
-                        _format_lang_stack(lang_stack),
-                    )
+                _annotate_failure(e)
             raise
-        return copy.deepcopy(ctx.dest)
+        return self.result_of(ctx)
 
-    async def apply_compiled_async(self, compiled: CompiledSpec, *, source: Any, dest: Any) -> Any:
+    async def apply_compiled_async(self, compiled: CompiledSpec, *, source: Any, dest: Any,
+                                   namespaces: Optional[Mapping[str, Any]] = None,
+                                   policy: Optional[Mapping[str, Any]] = None) -> Any:
         """Async version of :meth:`apply_compiled`."""
         from .handlers.signals import ExitSignal
 
-        ctx = ExecutionContext(
-            source=_tuples_to_lists(source),
-            dest=copy.deepcopy(dest),
-            engine=self,
-        )
+        ctx = self.make_context(source=source, dest=dest, namespaces=namespaces, policy=policy)
         try:
             await self.main_pipeline.run_compiled_async(compiled, ctx)
         except ExitSignal:
             pass  # $exit — clean, error-free early termination
         except Exception as e:
             if not isinstance(e, (PipelineSignal, ControlFlowSignal)):
-                lang_stack = getattr(e, '_j_perm_lang_stack', None)
-                if lang_stack:
-                    _log.error(
-                        "j-perm execution failed: %s: %s\n"
-                        "Language call stack (innermost last):\n%s",
-                        type(e).__name__, e,
-                        _format_lang_stack(lang_stack),
-                    )
+                _annotate_failure(e)
             raise
-        return copy.deepcopy(ctx.dest)
+        return self.result_of(ctx)
 
     def apply_compiled_to_context(self, compiled: CompiledSpec, ctx: 'ExecutionContext') -> Any:
         """Like :meth:`apply_to_context`, but uses a :class:`CompiledSpec`.
@@ -1442,7 +1678,49 @@ class Engine:
 
     # -- public API ---------------------------------------------------------
 
-    def apply(self, spec: Any, *, source: Any, dest: Any) -> Any:
+    def make_context(self, *, source: Any, dest: Any,
+                     namespaces: Optional[Mapping[str, Any]] = None,
+                     policy: Optional[Mapping[str, Any]] = None) -> ExecutionContext:
+        """A fresh run context (what :meth:`apply` uses).
+
+        Args:
+            source:     input document (tuples → lists).
+            dest:       starting document (deep-copied).
+            namespaces: data of host namespaces declared with
+                        ``EngineBuilder.add_namespace`` — ``{"secrets": {...}}``.
+                        Passed by reference (a writable namespace is
+                        modified in place).
+            policy:     an outermost sandbox for the whole run, same format
+                        as ``$sandbox`` rules; the script cannot lift it.
+        """
+        table = self.namespaces
+        ctx = ExecutionContext(engine=self)
+        table.input.load(ctx, source)
+        table.result.load(ctx, dest)
+        for name, data in (namespaces or {}).items():
+            ns = table.lookup(name)
+            if ns is None:
+                from .errors import NamespaceError
+                raise NamespaceError(f"unknown namespace {name!r} (declare it with "
+                                     f"EngineBuilder.add_namespace)")
+            if ns is table.input or ns is table.result:
+                from .errors import NamespaceError
+                raise NamespaceError(f"{name!r} gets its data from "
+                                     f"{'source=' if ns is table.input else 'dest='}")
+            ns.load(ctx, data)
+        if policy is not None:
+            from .sandbox import compile_policy, push_policy
+            push_policy(ctx, compile_policy(policy, self, ctx))
+        return ctx
+
+    def result_of(self, ctx: ExecutionContext) -> Any:
+        """The finished document of a run: a deep copy of the root of the
+        ``result`` namespace (``dest`` by default)."""
+        return copy.deepcopy(self.namespaces.result.root(ctx, for_write=True))
+
+    def apply(self, spec: Any, *, source: Any, dest: Any,
+              namespaces: Optional[Mapping[str, Any]] = None,
+              policy: Optional[Mapping[str, Any]] = None) -> Any:
         """Execute a DSL script through *main_pipeline*.
 
         *source* is normalized (tuples → lists for JMESPath compatibility).
@@ -1454,29 +1732,20 @@ class Engine:
         """
         from .handlers.signals import ExitSignal
 
-        ctx = ExecutionContext(
-            source=_tuples_to_lists(source),
-            dest=copy.deepcopy(dest),
-            engine=self,
-        )
+        ctx = self.make_context(source=source, dest=dest, namespaces=namespaces, policy=policy)
         try:
             self.main_pipeline.run(spec, ctx)
         except ExitSignal:
             pass  # $exit — clean, error-free early termination
         except Exception as e:
             if not isinstance(e, (PipelineSignal, ControlFlowSignal)):
-                lang_stack = getattr(e, '_j_perm_lang_stack', None)
-                if lang_stack:
-                    _log.error(
-                        "j-perm execution failed: %s: %s\n"
-                        "Language call stack (innermost last):\n%s",
-                        type(e).__name__, e,
-                        _format_lang_stack(lang_stack),
-                    )
+                _annotate_failure(e)
             raise
-        return copy.deepcopy(ctx.dest)
+        return self.result_of(ctx)
 
-    async def apply_async(self, spec: Any, *, source: Any, dest: Any) -> Any:
+    async def apply_async(self, spec: Any, *, source: Any, dest: Any,
+                          namespaces: Optional[Mapping[str, Any]] = None,
+                          policy: Optional[Mapping[str, Any]] = None) -> Any:
         """Async version of apply().
 
         Execute a DSL script through *main_pipeline* asynchronously.
@@ -1487,27 +1756,31 @@ class Engine:
         """
         from .handlers.signals import ExitSignal
 
-        ctx = ExecutionContext(
-            source=_tuples_to_lists(source),
-            dest=copy.deepcopy(dest),
-            engine=self,
-        )
+        ctx = self.make_context(source=source, dest=dest, namespaces=namespaces, policy=policy)
         try:
             await self.main_pipeline.run_async(spec, ctx)
         except ExitSignal:
             pass  # $exit — clean, error-free early termination
         except Exception as e:
             if not isinstance(e, (PipelineSignal, ControlFlowSignal)):
-                lang_stack = getattr(e, '_j_perm_lang_stack', None)
-                if lang_stack:
-                    _log.error(
-                        "j-perm execution failed: %s: %s\n"
-                        "Language call stack (innermost last):\n%s",
-                        type(e).__name__, e,
-                        _format_lang_stack(lang_stack),
-                    )
+                _annotate_failure(e)
             raise
-        return copy.deepcopy(ctx.dest)
+        return self.result_of(ctx)
+
+    def run_body(self, spec: Any, ctx: ExecutionContext) -> Any:
+        """Run a nested body in *ctx* and return ``ctx.dest`` itself.
+
+        What compound handlers (loops, branches, blocks) use: the body updates
+        the document the handler returns, so — unlike :meth:`apply_to_context`
+        — nothing is copied.
+        """
+        self.main_pipeline.run(spec, ctx)
+        return ctx.dest
+
+    async def run_body_async(self, spec: Any, ctx: ExecutionContext) -> Any:
+        """Async :meth:`run_body`."""
+        await self.main_pipeline.run_async(spec, ctx)
+        return ctx.dest
 
     def apply_to_context(self, spec: Any, ctx: ExecutionContext) -> Any:
         """Like ``apply``, but takes a pre-constructed context and mutates it in-place.
@@ -1643,101 +1916,159 @@ class Engine:
             raise
         return ctx
 
+    def is_literal(self, ctx: ExecutionContext) -> bool:
+        """``True`` when values are evaluated in *literal* (one-pass) mode.
+
+        Enabled for the whole engine with ``EngineBuilder(data="literal")`` or
+        for a region with the ``$literal`` block / construct.
+        """
+        return self.literal_data or bool(ctx.metadata.get(_LITERAL_KEY))
+
+    def _value_pass(self, current: Any, ctx: ExecutionContext) -> tuple:
+        """Run the value pipeline over *current* once.
+
+        A :class:`DeferredValue` (spec text compiled to a construct, e.g.
+        ``${= …}``) is evaluated right away and its finishers applied.  Returns
+        ``(result, final)`` — *final* is ``True`` when a handler marked the
+        result as not to be re-processed (``$raw``, ``$literal``).
+        """
+        trace = _log_values.isEnabledFor(logging.DEBUG)
+        finishers: list = []
+        final = False
+        for _ in range(self.value_max_depth):
+            value_ctx = ctx.copy(new_value=current, new_metadata=dict(ctx.metadata))
+            value_ctx.value = current
+            try:
+                self.value_pipeline.run([current], value_ctx)
+            except PipelineSignal:
+                current = value_ctx.value
+                final = True
+                break
+            result = value_ctx.value
+            if trace and result is not current:
+                self._trace_value(ctx, current, result)
+            if isinstance(result, DeferredValue):
+                finishers.append(result.finish)
+                current = result.value
+                continue
+            current = result
+            break
+        else:
+            raise LimitRecursionError("value_max_depth exceeded")
+        for finish in reversed(finishers):
+            if finish is not None:
+                current = finish(current)
+        return current, final
+
+    async def _value_pass_async(self, current: Any, ctx: ExecutionContext) -> tuple:
+        trace = _log_values.isEnabledFor(logging.DEBUG)
+        finishers: list = []
+        final = False
+        for _ in range(self.value_max_depth):
+            value_ctx = ctx.copy(new_value=current, new_metadata=dict(ctx.metadata))
+            value_ctx.value = current
+            try:
+                await self.value_pipeline.run_async([current], value_ctx)
+            except PipelineSignal:
+                current = value_ctx.value
+                final = True
+                break
+            result = value_ctx.value
+            if trace and result is not current:
+                self._trace_value(ctx, current, result)
+            if isinstance(result, DeferredValue):
+                finishers.append(result.finish)
+                current = result.value
+                continue
+            current = result
+            break
+        else:
+            raise LimitRecursionError("value_max_depth exceeded")
+        for finish in reversed(finishers):
+            if finish is not None:
+                current = finish(current)
+        return current, final
+
+    def _trace_value(self, ctx: ExecutionContext, before: Any, after: Any) -> None:
+        indent = "  " * len(ctx.metadata.get(_LANG_EXEC_STACK_KEY, []))
+        _log_values.debug("%s  %s → %s", indent,
+                          _repr_step(before, max_len=self.trace_repr_max),
+                          _repr_step(after, max_len=self.trace_repr_max))
+
+    def _prepare_value_ctx(self, ctx: ExecutionContext) -> None:
+        # Mutable per-run state must be one shared object across the metadata
+        # copies made for every value pass, or it would be lost (e.g. calls made
+        # from expressions would not count towards the recursion limit).
+        md = ctx.metadata
+        if '_function_call_stack' not in md:
+            md['_function_call_stack'] = []
+        if _FROZEN_KEY not in md:
+            md[_FROZEN_KEY] = [0]
+        if '_function_callers' not in md:
+            md['_function_callers'] = []
+        if '_operation_count' not in md:
+            md['_operation_count'] = [0]
+
+    def _finish_value(self, current: Any, ctx: ExecutionContext, literal: bool,
+                      unescape: bool) -> Any:
+        if unescape:
+            if not literal:
+                for rule in self._unescape_rules:
+                    current = rule.unescape(current)
+            if ctx.metadata[_FROZEN_KEY][0]:
+                current = _unfreeze(current)
+        return current
+
     def process_value(self, value: Any, ctx: ExecutionContext, *, _unescape: bool = True) -> Any:
-        """Run *value_pipeline* over *value* until it stabilises.
+        """Evaluate *value* (a piece of spec) with the value pipeline.
 
-        Each iteration feeds the current value as ``[value]`` into
-        ``value_pipeline.run``.  The loop continues while ``output != input``,
-        up to *value_max_depth* iterations (raises ``RecursionError`` on
-        overflow — catches oscillating template cycles like ``a→b→a``).
+        Two modes (see :meth:`is_literal`):
 
-        ``_unescape=True`` (default) – after stabilisation, apply every
-        registered ``UnescapeRule`` in priority order.  Set to ``False`` by
-        ``RecursiveDescentHandler`` so that unescaping happens only once at
-        the outermost invocation.
+        * **expand** (default) — the result is evaluated again until it stops
+          changing (at most *value_max_depth* rounds, ``RecursionError``
+          beyond).  Data read from ``source``/``dest`` that looks like spec
+          (``${…}``, ``{"$ref": …}``) is therefore interpreted too.
+        * **literal** — one pass: whatever a handler returns is final, data is
+          never interpreted (opt back in with ``$expand``).
+
+        In both modes a :class:`DeferredValue` returned by a handler is
+        evaluated immediately (that is spec text, e.g. ``${= …}``).
+
+        ``_unescape=True`` (default) – afterwards (in *expand* mode) apply every
+        registered ``UnescapeRule`` (``$${`` → ``${``); containers pass
+        ``False`` so rules fire once, at the outermost call.  In *literal* mode
+        the template handler removes escapes from spec strings itself.
 
         If *value_pipeline* is ``None``, returns *value* unchanged.
         """
         if self.value_pipeline is None:
             return value
-
-        trace = _log_values.isEnabledFor(logging.DEBUG)
-        repr_max = self.trace_repr_max
-        indent = "  " * len(ctx.metadata.get(_LANG_EXEC_STACK_KEY, []))
-
+        self._prepare_value_ctx(ctx)
+        literal = self.is_literal(ctx)
         current = value
         for _ in range(self.value_max_depth):
-            # Save real dest in metadata for JMESPath access
-            # Preserve existing _real_dest if we're in a nested process_value call
-            metadata_with_dest = {**ctx.metadata, '_real_dest': ctx.metadata.get('_real_dest', ctx.dest)}
-            value_ctx = ctx.copy(
-                new_dest=current,
-                new_metadata=metadata_with_dest,
-            )
-            try:
-                self.value_pipeline.run([current], value_ctx)
-            except PipelineSignal:
-                current = value_ctx.dest
+            result, final = self._value_pass(current, ctx)
+            if literal or final or result == current:
+                current = result
                 break
-            if value_ctx.dest == current:
-                break
-            if trace:
-                _log_values.debug(
-                    "%s  %s → %s",
-                    indent,
-                    _repr_step(current, max_len=repr_max),
-                    _repr_step(value_ctx.dest, max_len=repr_max),
-                )
-            current = value_ctx.dest
+            current = result
         else:
-            raise RecursionError("value_max_depth exceeded")
-
-        if _unescape:
-            for rule in self._unescape_rules:
-                current = rule.unescape(current)
-        return current
+            raise LimitRecursionError("value_max_depth exceeded")
+        return self._finish_value(current, ctx, literal, _unescape)
 
     async def process_value_async(self, value: Any, ctx: ExecutionContext, *, _unescape: bool = True) -> Any:
-        """Async version of process_value().
-
-        Run *value_pipeline* over *value* asynchronously until it stabilises.
-        Supports async handlers in the value pipeline.
-        """
+        """Async version of :meth:`process_value`."""
         if self.value_pipeline is None:
             return value
-
-        trace = _log_values.isEnabledFor(logging.DEBUG)
-        repr_max = self.trace_repr_max
-        indent = "  " * len(ctx.metadata.get(_LANG_EXEC_STACK_KEY, []))
-
+        self._prepare_value_ctx(ctx)
+        literal = self.is_literal(ctx)
         current = value
         for _ in range(self.value_max_depth):
-            # Save real dest in metadata for JMESPath access
-            # Preserve existing _real_dest if we're in a nested process_value call
-            metadata_with_dest = {**ctx.metadata, '_real_dest': ctx.metadata.get('_real_dest', ctx.dest)}
-            value_ctx = ctx.copy(
-                new_dest=current,
-                new_metadata=metadata_with_dest,
-            )
-            try:
-                await self.value_pipeline.run_async([current], value_ctx)
-            except PipelineSignal:
-                current = value_ctx.dest
+            result, final = await self._value_pass_async(current, ctx)
+            if literal or final or result == current:
+                current = result
                 break
-            if value_ctx.dest == current:
-                break
-            if trace:
-                _log_values.debug(
-                    "%s  %s → %s",
-                    indent,
-                    _repr_step(current, max_len=repr_max),
-                    _repr_step(value_ctx.dest, max_len=repr_max),
-                )
-            current = value_ctx.dest
+            current = result
         else:
-            raise RecursionError("value_max_depth exceeded")
-
-        if _unescape:
-            for rule in self._unescape_rules:
-                current = rule.unescape(current)
-        return current
+            raise LimitRecursionError("value_max_depth exceeded")
+        return self._finish_value(current, ctx, literal, _unescape)

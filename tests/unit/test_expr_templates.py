@@ -71,7 +71,7 @@ class TestMixedStrings:
 class TestConcat:
     def test_construct(self, eng):
         res = run(eng, {"/x": {"$concat": ["id-", 42, "-", {"a": 1}, None, True]}})
-        assert res == {"x": 'id-42-{"a": 1}NoneTrue'}
+        assert res == {"x": 'id-42-{"a": 1}nulltrue'}
 
     def test_text_syntax(self, eng):
         assert run(eng, '/x = concat("a", 1, [2])') == {"x": "a1[2]"}

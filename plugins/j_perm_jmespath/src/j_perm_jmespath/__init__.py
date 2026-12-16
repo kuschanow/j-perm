@@ -60,17 +60,43 @@ def make_resolver(options: Optional[jmespath.Options] = None):
             if len(cache) >= 1024:
                 cache.clear()
             compiled = cache[body] = jmespath.compile(body)
-        data = {
-            "source": ctx.source,
-            # inside the value pipeline ``ctx.dest`` is the value being
-            # resolved; the real destination is kept in metadata.
-            "dest": ctx.metadata.get("_real_dest", ctx.dest),
-            "temp": ctx.temp,
-            "args": ctx.temp_read_only,
-        }
-        return compiled.search(data, options=opts)
+        return compiled.search(_Roots(ctx), options=opts)
 
     return resolve
+
+
+class _Roots(dict):
+    """The query root: ``{namespace: data}`` for every namespace (``source``,
+    ``dest``, ``args``, ``temp``, host and script ones), read lazily through
+    the engine's pointer processor — so a sandbox's ``read`` rules apply to
+    each namespace the query touches (a query reads a whole namespace).
+
+    A ``dict`` subclass so field access and ``*`` projections work; the stored
+    values are placeholders, every read goes through :meth:`_read`.  JMESPath
+    functions type-check by class name, so ``keys(@)`` / ``values(@)`` on the
+    root itself are not supported (``keys(source)`` is).
+    """
+
+    def __init__(self, ctx: Any) -> None:
+        super().__init__((name, None) for name in ctx.engine.namespaces.visible(ctx))
+        self._ctx = ctx
+
+    def _read(self, name: str) -> Any:
+        return self._ctx.engine.processor.get(f"{name}:/", self._ctx)
+
+    def __getitem__(self, name: str) -> Any:
+        if name not in self:
+            raise KeyError(name)
+        return self._read(name)
+
+    def get(self, name: str, default: Any = None) -> Any:
+        return self._read(name) if name in self else default
+
+    def values(self) -> list:  # type: ignore[override]
+        return [self._read(n) for n in self]
+
+    def items(self) -> list:  # type: ignore[override]
+        return [(n, self._read(n)) for n in self]
 
 
 class JmesPathPlugin:

@@ -13,9 +13,10 @@ Self-contained implementation with full support for:
 from __future__ import annotations
 
 import re
-from typing import Any, List, Tuple
+from typing import Any, List, Mapping, Tuple
 
 from ..core import ValueResolver
+from ..errors import PathNotFoundError
 
 
 class PointerResolver(ValueResolver):
@@ -122,12 +123,24 @@ class PointerResolver(ValueResolver):
             key = self._decode(raw_tok)
 
             if isinstance(cur, (list, tuple)):
-                idx = int(key)
+                try:
+                    idx = int(key)
+                    item = cur[idx]
+                except ValueError:
+                    raise PathNotFoundError(ptr, key, f"{key!r} is not a list index") from None
+                except IndexError:
+                    raise PathNotFoundError(
+                        ptr, key, f"index {key} out of range (length {len(cur)})") from None
                 parents.append((cur, idx))
-                cur = cur[idx]
-            else:
+                cur = item
+            elif isinstance(cur, Mapping):
+                if key not in cur:
+                    raise PathNotFoundError(ptr, key, f"no key {key!r}")
                 parents.append((cur, key))
                 cur = cur[key]
+            else:
+                raise PathNotFoundError(
+                    ptr, key, f"cannot look up {key!r} inside a value of type {type(cur).__name__}")
 
         return cur
 

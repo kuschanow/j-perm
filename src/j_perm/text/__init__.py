@@ -16,6 +16,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any, List
 
+from ..errors import JPermError
 from . import transform as _t
 from ._generated import lexer as _lexer
 from ._generated import parser as _parser
@@ -26,7 +27,7 @@ __all__ = [
 ]
 
 
-class TextSyntaxError(SyntaxError):
+class TextSyntaxError(JPermError, SyntaxError):
     """A text-syntax source could not be tokenized or parsed.
 
     ``lineno`` / ``offset`` (1-based) point at the offending token, as for a

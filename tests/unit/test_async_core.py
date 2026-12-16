@@ -325,8 +325,8 @@ class TestEngineAsync:
                 iterations.append(len(iterations))
                 # Stabilize after 3 iterations
                 if len(iterations) >= 3:
-                    return ctx.dest
-                return ctx.dest + 1
+                    return ctx.value
+                return ctx.value + 1
 
         class AlwaysMatcher(ActionMatcher):
             def matches(self, step):
@@ -863,7 +863,7 @@ class TestEngineAsyncExtended:
             async def execute(self, step, ctx):
                 class MySig(PipelineSignal):
                     def handle(self, ctx):
-                        ctx.dest = "signal_result"
+                        ctx.value = "signal_result"
                 raise MySig()
 
         value_registry = ActionTypeRegistry()
@@ -903,7 +903,7 @@ class TestEngineAsyncExtended:
                 counter[0] += 1
                 if counter[0] == 1:
                     return "transformed"
-                return ctx.dest
+                return ctx.value
 
         value_registry = ActionTypeRegistry()
         value_registry.register(ActionNode("v", 10, AlwaysMatcher(), handler=StabilizeHandler()))
@@ -944,8 +944,8 @@ class TestEngineAsyncExtended:
 
         class OscillateHandler(AsyncActionHandler):
             async def execute(self, step, ctx):
-                if isinstance(ctx.dest, int):
-                    return ctx.dest + 1
+                if isinstance(ctx.value, int):
+                    return ctx.value + 1
                 return 0
 
         value_registry = ActionTypeRegistry()
@@ -982,7 +982,7 @@ class TestEngineAsyncExtended:
 
         class IdentityHandler(AsyncActionHandler):
             async def execute(self, step, ctx):
-                return ctx.dest
+                return ctx.value
 
         value_registry = ActionTypeRegistry()
         value_registry.register(ActionNode("id", 10, AlwaysMatcher(), handler=IdentityHandler()))

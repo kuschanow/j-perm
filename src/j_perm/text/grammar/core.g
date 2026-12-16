@@ -34,6 +34,14 @@ stmt -> execst
 stmt -> opst
 stmt -> opfnst
 stmt -> callstmt
+stmt -> literalst
+stmt -> sandboxst
+stmt -> namespacest
+
+literalst -> 'literal' suite
+sandboxst -> 'sandbox' '(' args ')' suite
+namespacest -> 'namespace' IDENT
+namespacest -> 'namespace' IDENT '=' expr
 
 suite -> '{' block '}'
 

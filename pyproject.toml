@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "j-perm"
-version = "2.0.0"
+dynamic = ["version"]
 description = "A sandboxed JSON transformation DSL: declarative specs as JSON or a compact text syntax, with resource limits, compilation and async support"
 authors = [
     { name = "Roman", email = "kuschanow@gmail.com" },
@@ -28,6 +28,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Software Development :: Libraries",
     "Topic :: Text Processing :: General",
     "Typing :: Typed",
@@ -75,3 +76,6 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 j_perm = ["py.typed"]
+
+[tool.setuptools.dynamic]
+version = { attr = "j_perm.__version__" }

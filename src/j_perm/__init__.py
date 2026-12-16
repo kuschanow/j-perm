@@ -14,6 +14,8 @@ resolvers/       – ValueResolver impls (JSON Pointer, …)
 builder.py       – ``EngineBuilder``, ``Limits``, plugins, ``build_default_engine``
 """
 
+__version__ = "2.0.0"
+
 # -- core ----------------------------------------------------------
 from .core import (
     ExecutionContext,
@@ -39,8 +41,21 @@ from .core import (
     ControlFlowSignal,
     PipelineSignal,
     Engine,
-    UnescapeRule
+    UnescapeRule,
+    DeferredValue,
 )
+# -- errors --------------------------------------------------------
+from .core import UnknownStepError
+from .errors import (
+    JPermError,
+    PathNotFoundError,
+    LimitExceededError,
+    LimitValueError,
+    LimitRuntimeError,
+    LimitRecursionError,
+    LimitTimeoutError,
+)
+from .text import TextSyntaxError
 # -- factory -------------------------------------------------------
 from .builder import (
     EngineBuilder,
@@ -176,7 +191,6 @@ from .handlers import (
     CallHandler,
     RaiseMatcher,
     RaiseHandler,
-    JPermError,
     ReturnMatcher,
     ReturnHandler,
 )
@@ -215,6 +229,7 @@ from .construct_groups import (
 )
 
 __all__ = [
+    "__version__",
     # core
     "ExecutionContext",
     "ValueResolver",
@@ -239,6 +254,8 @@ __all__ = [
     "PipelineSignal",
     "Engine",
     "UnescapeRule",
+    "ValueProcessor",
+    "DeferredValue",
     # shared matchers
     "OpMatcher",
     "AlwaysMatcher",
@@ -363,6 +380,14 @@ __all__ = [
     "RaiseMatcher",
     "RaiseHandler",
     "JPermError",
+    "LimitExceededError",
+    "PathNotFoundError",
+    "UnknownStepError",
+    "LimitValueError",
+    "LimitRuntimeError",
+    "LimitRecursionError",
+    "LimitTimeoutError",
+    "TextSyntaxError",
     "ReturnMatcher",
     "ReturnHandler",
     # signals

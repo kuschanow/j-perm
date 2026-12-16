@@ -640,7 +640,7 @@ class TestDistinctOperation:
         assert result["arr"][1]["id"] == 2
 
     def test_distinct_with_unhashable_items(self):
-        """distinct handles unhashable items by always including them (line 578)."""
+        """distinct compares dicts / lists by value."""
         engine = build_default_engine()
 
         result = engine.apply(
@@ -649,7 +649,7 @@ class TestDistinctOperation:
             dest={"arr": [{"a": 1}, {"b": 2}, {"a": 1}]},
         )
 
-        assert len(result["arr"]) == 3
+        assert result["arr"] == [{"a": 1}, {"b": 2}]
 
 
 class TestWhileOperation:

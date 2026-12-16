@@ -1,6 +1,8 @@
 """Template substitution — everything that touches ``${…}`` syntax.
 
-Self-contained implementation with built-in casters and JMESPath extensions.
+Placeholders are expanded **once**: a value read through ``${/path}`` is data
+and is never re-templated (use the ``$expand`` construct to opt in).  The
+``$${`` / ``$$`` escapes are removed here, from spec literals only.
 
 Exports
 -------
@@ -11,9 +13,8 @@ TemplSubstHandler
     The ActionHandler that performs the actual ``${…}`` expansion.
 
 template_unescape
-    Post-stabilisation unescape function.  Registered as an ``UnescapeRule``
-    by the factory; converts ``$${`` → ``${`` and ``$$`` → ``$`` throughout
-    an arbitrary value tree.
+    Converts ``$${`` → ``${`` and ``$$`` → ``$`` throughout a value tree
+    (a helper; the handler applies the same rule to spec literals itself).
 Built-in casters (imported from ``casters`` module)
 ----------------------------------------------------
 * ``int``   – cast to integer
@@ -27,13 +28,14 @@ Expressions (``${= …}``)
 ``"${= $(/price) * $(/qty)}"``.  The expression is parsed once (cached) into
 the equivalent ``$``-construct tree:
 
-* a string that is *exactly* one ``${= …}`` is replaced by that construct and
-  evaluated by the value pipeline's stabilisation loop (native result type);
-* inside a larger string it becomes a ``$concat`` of the literal and dynamic
-  parts, so ``"Total: ${= $(/a) + $(/b)} EUR"`` yields a string.
+* a string that is *exactly* one ``${= …}`` evaluates to the expression's
+  native result;
+* inside a larger string the results are rendered into the text, so
+  ``"Total: ${= $(/a) + $(/b)} EUR"`` yields a string.
 
-Because evaluation happens in the value pipeline, ``${= …}`` works unchanged
-on both the sync and the async engine.
+The handler returns a :class:`~j_perm.core.DeferredValue`, which
+``process_value`` evaluates with the regular (sync or async) value pipeline, so
+``${= …}`` works unchanged on both engines.
 
 Pluggable prefixes
 ------------------
@@ -44,10 +46,13 @@ resolved value.  Nested placeholders in *body* are expanded first.
 
 from __future__ import annotations
 
+from ..errors import FATAL_ERRORS, LimitValueError
+from ..namespaces import PREFIX_RE as _NS_PREFIX_RE
+
 import json
 from typing import Any, Callable, Mapping
 
-from ..core import ActionHandler, ActionMatcher, ExecutionContext
+from ..core import ActionHandler, ActionMatcher, DeferredValue, ExecutionContext
 from ..casters import BUILTIN_CASTERS
 
 #: A ``${<prefix>…}`` resolver: ``fn(body, ctx) -> value``.
@@ -55,8 +60,16 @@ ExprResolver = Callable[[str, ExecutionContext], Any]
 
 
 def render_template_value(val: Any) -> str:
-    """Render a value spliced into a larger string (JSON for containers)."""
-    if isinstance(val, (Mapping, list)):
+    """Render a value spliced into a larger string.
+
+    Strings are kept as they are; everything else is written as JSON, so
+    ``None``/``True``/``False`` become ``null``/``true``/``false`` and containers
+    become JSON text.  Used by ``${…}`` in mixed strings, ``$concat`` and
+    ``$str_join``.
+    """
+    if isinstance(val, str):
+        return val
+    if val is None or isinstance(val, (bool, Mapping, list, tuple)):
         return json.dumps(val, ensure_ascii=False)
     return str(val)
 
@@ -134,10 +147,11 @@ def _has_unescaped_placeholder(s: str) -> bool:
 
 
 class TemplMatcher(ActionMatcher):
-    """Match strings that contain at least one unescaped ``${…}`` placeholder."""
+    """Match strings with a ``${…}`` placeholder or a ``$$`` escape."""
 
     def matches(self, step: Any) -> bool:
-        return isinstance(step, str) and _has_unescaped_placeholder(step)
+        return isinstance(step, str) and "$" in step and (
+            "$$" in step or _has_unescaped_placeholder(step))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -176,9 +190,11 @@ class TemplSubstHandler(ActionHandler):
             *,
             casters: Mapping[str, Callable] | None = None,
             expr_resolvers: Mapping[str, ExprResolver] | None = None,
+            max_result_length: int = 10_000_000,
     ) -> None:
         self._casters = dict(casters) if casters else BUILTIN_CASTERS
         self._resolvers: dict[str, ExprResolver] = dict(expr_resolvers or {})
+        self._max_len = max_result_length
 
     # -- public -------------------------------------------------------------
 
@@ -190,28 +206,34 @@ class TemplSubstHandler(ActionHandler):
         if step.startswith("${") and _find_close(step, 0) == len(step) - 1:
             return self._resolve_expr(step[2:-1], ctx)
 
-        if "=" in step and self._has_expr_placeholder(step):
-            return self._to_concat(step, ctx)
-        return self._flat_substitute(step, ctx)
+        parts = list(self._iter_parts(step, ctx.engine.is_literal(ctx)))
+        if any(k == "ph" and b.lstrip().startswith("=") for k, b in parts):
+            return self._deferred_join(parts, ctx)
+        return self._join(parts, ctx)
 
     def substitute(self, tmpl: str, ctx: ExecutionContext) -> str:
         """Expand every placeholder in *tmpl* and return a string (for plugins)."""
-        return self._flat_substitute(tmpl, ctx)
+        return self._join(self._iter_parts(tmpl, ctx.engine.is_literal(ctx)), ctx)
 
     # -- internal -----------------------------------------------------------
 
     @staticmethod
-    def _iter_parts(tmpl: str):
-        """Yield ``("lit", text)`` / ``("ph", body)`` parts of a template string."""
+    def _iter_parts(tmpl: str, unescape: bool = True):
+        """Yield ``("lit", text)`` / ``("ph", body)`` parts.
+
+        With *unescape* (literal mode) the ``$${`` / ``$$`` escapes in literal
+        text are removed here; otherwise (expand mode) they are kept and the
+        engine removes them once evaluation has settled (``template_unescape``).
+        """
         buf: list[str] = []
         i = 0
         while i < len(tmpl):
-            if tmpl[i:i + 3] == "$${":  # escaped $${  – keep literal
-                buf.append("$${")
+            if tmpl[i:i + 3] == "$${":  # escaped $${  → literal ${
+                buf.append("${" if unescape else "$${")
                 i += 3
                 continue
-            if tmpl[i:i + 2] == "$$":  # escaped $$   – keep literal
-                buf.append("$$")
+            if tmpl[i:i + 2] == "$$":  # escaped $$   → literal $
+                buf.append("$" if unescape else "$$")
                 i += 2
                 continue
             if tmpl[i:i + 2] == "${":
@@ -229,30 +251,16 @@ class TemplSubstHandler(ActionHandler):
         if buf:
             yield "lit", "".join(buf)
 
-    def _has_expr_placeholder(self, tmpl: str) -> bool:
-        return any(kind == "ph" and body.lstrip().startswith("=")
-                   for kind, body in self._iter_parts(tmpl))
+    def _check_len(self, out: str) -> str:
+        if len(out) > self._max_len:
+            raise LimitValueError(
+                f"template result of length {len(out)} exceeds limit of {self._max_len}")
+        return out
 
-    def _to_concat(self, tmpl: str, ctx: ExecutionContext) -> Any:
-        """Rewrite a mixed string containing ``${= …}`` into a ``$concat``.
-
-        Expression parts become constructs evaluated by the value pipeline;
-        other placeholders are expanded now, so every part is final.
-        """
-        parts: list[Any] = []
-        for kind, body in self._iter_parts(tmpl):
-            if kind == "lit":
-                parts.append(body)
-            elif body.lstrip().startswith("="):
-                parts.append(self._resolve_expr(body, ctx))
-            else:
-                parts.append(render_template_value(self._resolve_expr(body, ctx)))
-        return {"$concat": parts}
-
-    def _flat_substitute(self, tmpl: str, ctx: ExecutionContext) -> str:
-        """Single-pass expansion.  Always returns a *string*."""
+    def _join(self, parts, ctx: ExecutionContext) -> str:
+        """Expand placeholders now and join everything into one string."""
         out: list[str] = []
-        for kind, body in self._iter_parts(tmpl):
+        for kind, body in parts:
             if kind == "lit":
                 out.append(body)
             elif body.lstrip().startswith("="):
@@ -262,7 +270,27 @@ class TemplSubstHandler(ActionHandler):
                 )
             else:
                 out.append(render_template_value(self._resolve_expr(body, ctx)))
-        return "".join(out)
+        return self._check_len("".join(out))
+
+    def _deferred_join(self, parts, ctx: ExecutionContext) -> DeferredValue:
+        """A mixed string with ``${= …}``: evaluate the expressions (deferred),
+        expand everything else now, then render the results into the text."""
+        fixed: list[Any] = []      # str, or an index into *exprs*
+        exprs: list[Any] = []
+        for kind, body in parts:
+            if kind == "lit":
+                fixed.append(body)
+            elif body.lstrip().startswith("="):
+                fixed.append(len(exprs))
+                exprs.append(self._resolve_expr(body, ctx).value)
+            else:
+                fixed.append(render_template_value(self._resolve_expr(body, ctx)))
+
+        def finish(values: list) -> str:
+            return self._check_len("".join(
+                p if isinstance(p, str) else render_template_value(values[p]) for p in fixed))
+
+        return DeferredValue(exprs, finish)
 
     def _resolve_expr(self, expr: str, ctx: ExecutionContext) -> Any:
         """Dispatch a single extracted expression."""
@@ -275,34 +303,42 @@ class TemplSubstHandler(ActionHandler):
                 inner = expr[len(tag):]
                 if inner.lstrip().startswith("="):
                     # deferred expression: cast once the value pipeline evaluated it
-                    return {"$cast": {"value": self._resolve_expr(inner, ctx), "type": prefix}}
+                    return DeferredValue(self._resolve_expr(inner, ctx).value, fn)
                 # Recursively resolve the inner expression (may be pointer, template, etc.)
                 value = self._resolve_expr(inner, ctx)
                 return fn(value)
 
-        # 2) j-perm text-syntax expression: returns a construct tree that the
-        #    value pipeline evaluates (sync or async alike).
+        # 2) j-perm text-syntax expression: a construct tree that the value
+        #    pipeline evaluates next (sync or async alike).
         if expr.startswith("="):
             from ..text import parse_expr
-            return parse_expr(expr[1:])
+            return DeferredValue(parse_expr(expr[1:]))
 
         # 3) Plugin-provided prefixes (``${? …}`` …)
         for prefix, resolver in self._resolvers.items():
             if expr.startswith(prefix):
+                ctx.engine.guard(ctx, "templates", prefix)
                 body = expr[len(prefix):].lstrip()
                 if _has_unescaped_placeholder(body):
-                    body = self._flat_substitute(body, ctx)
+                    body = self.substitute(body, ctx)
                 return resolver(body, ctx)
 
         # 4) Nested template
         if _has_unescaped_placeholder(expr):
-            return self._flat_substitute(expr, ctx)
+            return self.substitute(expr, ctx)
 
-        # 5) JSON Pointer (with prefix support: @:/, _:/, &:/, !:/, or regular /)
-        # Processor handles prefix resolution automatically
-        pointer = expr if expr.startswith(("@:", "_:", "&:", "!:")) else ("/" + expr.lstrip("/"))
+        # 5) Pointer: ``/path``, ``<namespace>:/path`` (``dest:/x``, ``@:/x``),
+        # or a bare ``path``.  ``word:/…`` always names a namespace, so a typo
+        # is an error (NamespaceError) rather than a silent miss.
+        m = _NS_PREFIX_RE.match(expr)
+        if m and (expr[m.end():m.end() + 1] in ("/", "") or ctx.engine.namespaces.is_pointer(expr, ctx)):
+            pointer = expr
+        else:
+            pointer = "/" + expr.lstrip("/")
         try:
             return ctx.engine.processor.get(pointer, ctx)
+        except FATAL_ERRORS:
+            raise
         except Exception:
             return None
 

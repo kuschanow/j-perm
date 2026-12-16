@@ -1,0 +1,97 @@
+"""Exception hierarchy of j-perm.
+
+Everything j-perm raises on purpose derives from :class:`JPermError`:
+
+* :class:`JPermError` — the base class; also what ``$raise`` raises.
+* :class:`LimitExceededError` — a resource / DoS limit (see ``Limits``) was hit.
+  Each concrete subclass *also* derives from the built-in exception the limit
+  raised before 2.0 (``ValueError``, ``RuntimeError``, ``RecursionError``,
+  ``TimeoutError``), so existing ``except`` clauses keep working.
+* :class:`~j_perm.text.TextSyntaxError` — text syntax that does not parse
+  (also a :class:`SyntaxError`).
+
+Errors from a failed step additionally carry ``exc.j_perm_stack``: the
+language-level call stack (outermost step first), also shown as a note in the
+traceback on Python 3.11+.
+"""
+from __future__ import annotations
+
+__all__ = [
+    "JPermError",
+    "PathNotFoundError",
+    "NamespaceError",
+    "AccessDeniedError",
+    "FATAL_ERRORS",
+    "LimitExceededError",
+    "LimitValueError",
+    "LimitRuntimeError",
+    "LimitRecursionError",
+    "LimitTimeoutError",
+]
+
+
+class JPermError(Exception):
+    """Base class of every error j-perm raises deliberately."""
+
+
+class PathNotFoundError(JPermError, KeyError, IndexError):
+    """A pointer does not resolve: missing key, index out of range, or a path
+    that goes through a scalar.  Also a ``KeyError`` and an ``IndexError``.
+
+    Attributes: ``path`` (the pointer) and ``at`` (the segment that failed).
+    """
+
+    def __init__(self, path: str, at: str, reason: str) -> None:
+        super().__init__(f"path {path!r} not found: {reason}")
+        self.path = path
+        self.at = at
+
+    def __str__(self) -> str:  # KeyError would quote the message
+        return str(self.args[0])
+
+
+class NamespaceError(JPermError, ValueError):
+    """Unknown namespace in a pointer, a write to a read-only namespace, or a
+    bad / clashing namespace name."""
+
+
+class AccessDeniedError(JPermError, PermissionError):
+    """A sandbox does not allow this access (``kind`` + ``subject``)."""
+
+    def __init__(self, kind: str, subject: str) -> None:
+        super().__init__(f"sandbox: {kind} {subject} is not allowed here")
+        self.kind = kind
+        self.subject = subject
+
+
+class LimitExceededError(JPermError):
+    """A configured resource limit was exceeded (catch this for all limits)."""
+
+
+class LimitValueError(LimitExceededError, ValueError):
+    """A size / magnitude limit (string length, item count, number size)."""
+
+
+class LimitRuntimeError(LimitExceededError, RuntimeError):
+    """An execution-count limit (``max_operations``, loop iterations)."""
+
+
+class LimitRecursionError(LimitExceededError, RecursionError):
+    """A depth limit (function recursion, value evaluation depth)."""
+
+
+class LimitTimeoutError(LimitExceededError, TimeoutError):
+    """A time limit (regex timeout)."""
+
+
+def python_stack_exhausted(depth: int) -> LimitRecursionError:
+    """The error used when CPython's own stack runs out before j-perm's limit."""
+    return LimitRecursionError(
+        f"function nesting depth {depth} exhausted the Python stack; lower "
+        f"Limits.max_function_recursion_depth or raise sys.setrecursionlimit()"
+    )
+
+
+#: errors a default / ``ignore_missing`` must never turn into a value: a denied
+#: access, an exceeded limit, an unknown namespace.
+FATAL_ERRORS = (AccessDeniedError, LimitExceededError, NamespaceError)

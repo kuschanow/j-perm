@@ -1069,8 +1069,8 @@ class TestEngineExtended:
             """Always returns a different value to prevent stabilization."""
 
             def execute(self, step, ctx):
-                if isinstance(ctx.dest, int):
-                    return ctx.dest + 1
+                if isinstance(ctx.value, int):
+                    return ctx.value + 1
                 return 0
 
         value_registry = ActionTypeRegistry()
@@ -1187,7 +1187,7 @@ class TestEngineExtended:
                 counter[0] += 1
                 if counter[0] == 1:
                     return "transformed"
-                return ctx.dest
+                return ctx.value
 
         value_registry = ActionTypeRegistry()
         value_registry.register(

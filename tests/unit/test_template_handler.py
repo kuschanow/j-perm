@@ -29,11 +29,13 @@ class TestTemplMatcher:
         assert matcher.matches("/path") is False
 
     def test_rejects_escaped_placeholders(self):
-        """TemplMatcher rejects escaped $${...}."""
+        """TemplMatcher also takes escape-only strings (literal mode unescapes
+        them inline; in expand mode the handler leaves them unchanged)."""
         matcher = TemplMatcher()
 
-        assert matcher.matches("$${escaped}") is False
-        assert matcher.matches("$$not a placeholder") is False
+        assert matcher.matches("$${escaped}") is True
+        assert matcher.matches("$$not a placeholder") is True
+        assert matcher.matches("$ plain") is False
 
     def test_rejects_non_strings(self):
         """TemplMatcher rejects non-string values."""

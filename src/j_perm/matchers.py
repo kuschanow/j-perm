@@ -48,3 +48,18 @@ class AlwaysMatcher(ActionMatcher):
 
     def matches(self, step: Any) -> bool:
         return True
+
+
+class KeyMatcher(ActionMatcher):
+    """Match a dict step that carries *key* (e.g. ``{"$literal": …}``).
+
+    ::
+
+        KeyMatcher("$literal").matches({"$literal": [...]})   # True
+    """
+
+    def __init__(self, key: str) -> None:
+        self._key = key
+
+    def matches(self, step: Any) -> bool:
+        return isinstance(step, Mapping) and self._key in step

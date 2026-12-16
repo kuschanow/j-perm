@@ -62,7 +62,7 @@ class RawValueSignal(PipelineSignal):
     """Raised to short-circuit the value-pipeline stabilisation loop.
 
     Inherits from ``PipelineSignal`` so ``Pipeline.run`` intercepts it and
-    calls ``handle(ctx)``, which updates ``ctx.dest`` and re-raises — causing
+    calls ``handle(ctx)``, which updates ``ctx.value`` and re-raises — causing
     ``Engine.process_value`` to catch the propagated signal and break the loop.
 
     Two usage patterns:
@@ -92,5 +92,5 @@ class RawValueSignal(PipelineSignal):
         super().__init__("$raw: stop further value-pipeline processing")
 
     def handle(self, ctx) -> None:
-        ctx.dest = self.value
+        ctx.value = self.value
         raise self

@@ -14,6 +14,8 @@ limits cannot drift between the two pipelines.
 
 from __future__ import annotations
 
+from ..errors import FATAL_ERRORS, LimitRecursionError
+
 import copy
 from typing import Any, Mapping, Callable
 
@@ -35,20 +37,27 @@ async def ref_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
     dflt = node.get("$default", _MISSING)
     try:
         return copy.deepcopy(ctx.engine.processor.get(ptr, ctx))
+    except FATAL_ERRORS:
+        raise
     except Exception:
         if dflt is not _MISSING:
             return await ctx.engine.process_value_async(copy.deepcopy(dflt), ctx)
         raise
 
 
+async def expand_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
+    value = await ctx.engine.process_value_async(node["$expand"], ctx)
+    for _ in range(ctx.engine.value_max_depth):
+        nxt = await ctx.engine.process_value_async(value, ctx)
+        if nxt == value:
+            return nxt
+        value = nxt
+    raise LimitRecursionError("$expand: value_max_depth exceeded (the value keeps changing)")
+
+
 async def eval_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
     eval_ctx = ctx.copy(new_dest={})
-    old_real_dest = eval_ctx.metadata.pop('_real_dest', None)
-    try:
-        result = await ctx.engine.apply_to_context_async(node["$eval"], eval_ctx)
-    finally:
-        if old_real_dest is not None:
-            eval_ctx.metadata['_real_dest'] = old_real_dest
+    result = await ctx.engine.apply_to_context_async(node["$eval"], eval_ctx)
 
     if "$select" in node:
         sel_ptr = await ctx.engine.process_value_async(node["$select"], ctx, _unescape=False)
@@ -69,6 +78,14 @@ async def and_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
         if not last_result:
             return last_result
     return last_result
+
+
+async def coalesce_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
+    for action in node["$coalesce"]:
+        result = await ctx.engine.process_value_async(action, ctx)
+        if result is not None:
+            return result
+    return None
 
 
 async def or_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
@@ -146,12 +163,13 @@ async def exists_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def make_add_handler(max_number_result: float = 1e15,
-                     max_string_result: int = 100_000_000) -> AsyncSpecialFn:
+                     max_string_result: int = 100_000_000,
+                     max_list_items: int = 1_000_000) -> AsyncSpecialFn:
     async def add_handler(node, ctx):
         if not isinstance(node["$add"], list) or len(node["$add"]) < 1:
             raise ValueError("$add requires a list of at least 1 value")
         values = [await ctx.engine.process_value_async(v, ctx) for v in node["$add"]]
-        return _c._add_reduce(values, max_number_result, max_string_result)
+        return _c._add_reduce(values, max_number_result, max_string_result, max_list_items)
     return add_handler
 
 
@@ -165,12 +183,13 @@ def make_sub_handler(max_number_result: float = 1e15) -> AsyncSpecialFn:
 
 
 def make_mul_handler(max_string_result: int = 1_000_000,
-                     max_operand: float = 1e9) -> AsyncSpecialFn:
+                     max_operand: float = 1e9,
+                     max_list_items: int = 1_000_000) -> AsyncSpecialFn:
     async def mul_handler(node, ctx):
         if not isinstance(node["$mul"], list) or len(node["$mul"]) < 1:
             raise ValueError("$mul requires a list of at least 1 value")
         values = [await ctx.engine.process_value_async(v, ctx) for v in node["$mul"]]
-        return _c._mul_reduce(values, max_string_result, max_operand)
+        return _c._mul_reduce(values, max_string_result, max_operand, max_list_items)
     return mul_handler
 
 
@@ -184,12 +203,13 @@ async def div_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
     return result
 
 
-def make_pow_handler(max_base: float = 1e6, max_exponent: float = 1000) -> AsyncSpecialFn:
+def make_pow_handler(max_base: float = 1e6, max_exponent: float = 1000,
+                     max_number_result: float = 1e15) -> AsyncSpecialFn:
     async def pow_handler(node, ctx):
         if not isinstance(node["$pow"], list) or len(node["$pow"]) < 1:
             raise ValueError("$pow requires a list of at least 1 value")
         values = [await ctx.engine.process_value_async(v, ctx) for v in node["$pow"]]
-        return _c._pow_reduce(values, max_base, max_exponent)
+        return _c._pow_reduce(values, max_base, max_exponent, max_number_result)
     return pow_handler
 
 
@@ -365,8 +385,11 @@ def make_regex_search_handler(timeout: float = 2.0, allowed_flags: int | None = 
     return _make_regex("$regex_search", _c._regex_search_compute, timeout, allowed_flags)
 
 
-def make_regex_findall_handler(timeout: float = 2.0, allowed_flags: int | None = None) -> AsyncSpecialFn:
-    return _make_regex("$regex_findall", _c._regex_findall_compute, timeout, allowed_flags)
+def make_regex_findall_handler(timeout: float = 2.0, allowed_flags: int | None = None,
+                               max_matches: int = 100_000) -> AsyncSpecialFn:
+    def compute(*args):
+        return _c._regex_findall_compute(*args, max_matches)
+    return _make_regex("$regex_findall", compute, timeout, allowed_flags)
 
 
 def make_regex_groups_handler(timeout: float = 2.0, allowed_flags: int | None = None) -> AsyncSpecialFn:
@@ -383,20 +406,23 @@ def make_regex_groups_handler(timeout: float = 2.0, allowed_flags: int | None = 
     return handler
 
 
-async def _regex_replace_handler_impl(spec, ctx, resolved_flags, timeout):
+async def _regex_replace_handler_impl(spec, ctx, resolved_flags, timeout, max_result_length):
     pattern = await ctx.engine.process_value_async(spec["pattern"], ctx)
     replacement = await ctx.engine.process_value_async(spec["replacement"], ctx)
     string = await ctx.engine.process_value_async(spec.get("string", ""), ctx)
     count = await ctx.engine.process_value_async(spec.get("count", 0), ctx)
     flags = await ctx.engine.process_value_async(spec.get("flags", 0), ctx)
-    return _c._regex_replace_compute(pattern, replacement, string, count, flags, resolved_flags, timeout)
+    return _c._regex_replace_compute(pattern, replacement, string, count, flags, resolved_flags,
+                                     timeout, max_result_length)
 
 
-def make_regex_replace_handler(timeout: float = 2.0, allowed_flags: int | None = None) -> AsyncSpecialFn:
+def make_regex_replace_handler(timeout: float = 2.0, allowed_flags: int | None = None,
+                               max_result_length: int = 10_000_000) -> AsyncSpecialFn:
     resolved_flags = _c._resolve_allowed_flags(allowed_flags)
 
     async def regex_replace_handler(node, ctx):
-        return await _regex_replace_handler_impl(node["$regex_replace"], ctx, resolved_flags, timeout)
+        return await _regex_replace_handler_impl(node["$regex_replace"], ctx, resolved_flags,
+                                                 timeout, max_result_length)
     return regex_replace_handler
 
 

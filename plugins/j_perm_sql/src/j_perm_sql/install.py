@@ -74,6 +74,8 @@ class _SqlPluginBase:
     def install(self, builder: Any, /) -> None:
         builder.add_pipeline(self._pipeline_name, factory=lambda bctx: self._pipeline())
         builder.add_op(self.op, factory=lambda bctx: self._op_handler())
+        if builder.has_restriction("ops"):   # sandboxes: ops: deny("io")
+            builder.add_restriction_group("ops", "io", [self.op])
         if self.text_syntax:
             name, stage, matcher = self._text_stage()
             builder.add_stage(name, stage, matcher=matcher, priority=1500)
@@ -84,6 +86,9 @@ class _SqlPluginBase:
         engine.register_pipeline(self._pipeline_name, self._pipeline())
         engine.main_pipeline.registry.register(ActionNode(
             name=self.op, priority=10, matcher=OpMatcher(self.op), handler=self._op_handler()))
+        ops = engine.restrictions.get("ops")
+        if ops is not None:
+            ops.add_group("io", [self.op])
         if self.text_syntax:
             name, stage, matcher = self._text_stage()
             engine.main_pipeline.stages.register(StageNode(

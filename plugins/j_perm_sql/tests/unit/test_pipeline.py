@@ -18,7 +18,7 @@ class TestBuildPipeline:
         engine = build_default_engine()
         engine.register_pipeline(SQL_PIPELINE_NAME, pipeline)
         ctx = ExecutionContext(source={}, dest={}, engine=engine)
-        frag = engine.run_pipeline(SQL_PIPELINE_NAME, {"$select": {"from": {"table": "t"}}}, ctx).dest
+        frag = engine.run_pipeline(SQL_PIPELINE_NAME, {"$select": {"from": {"table": "t"}}}, ctx).value
         assert frag["sql"] == 'SELECT * FROM "t"'
 
     def test_custom_opts(self):
@@ -26,7 +26,7 @@ class TestBuildPipeline:
         engine = build_default_engine()
         engine.register_pipeline(SQL_PIPELINE_NAME, pipeline)
         ctx = ExecutionContext(source={}, dest={}, engine=engine)
-        frag = engine.run_pipeline(SQL_PIPELINE_NAME, {"$col": "id"}, ctx).dest
+        frag = engine.run_pipeline(SQL_PIPELINE_NAME, {"$col": "id"}, ctx).value
         assert frag["sql"] == "`id`"
 
     def test_identity_passthrough_for_literals(self):
@@ -34,7 +34,7 @@ class TestBuildPipeline:
         engine = build_default_engine()
         engine.register_pipeline(SQL_PIPELINE_NAME, build_sql_pipeline())
         ctx = ExecutionContext(source={}, dest={}, engine=engine)
-        assert engine.run_pipeline(SQL_PIPELINE_NAME, "plain", ctx).dest == "plain"
+        assert engine.run_pipeline(SQL_PIPELINE_NAME, "plain", ctx).value == "plain"
 
 
 class TestBuildWritePipeline:
@@ -45,7 +45,7 @@ class TestBuildWritePipeline:
         ctx = ExecutionContext(source={}, dest={}, engine=engine,
                                metadata={"_sql_pipeline": SQL_WRITE_PIPELINE_NAME})
         node = {"$insert": {"into": "t", "values": [[{"$val": 1}]]}}
-        frag = engine.run_pipeline(SQL_WRITE_PIPELINE_NAME, node, ctx).dest
+        frag = engine.run_pipeline(SQL_WRITE_PIPELINE_NAME, node, ctx).value
         assert frag["sql"] == 'INSERT INTO "t" VALUES (?)'
 
     def test_custom_opts(self):
@@ -53,7 +53,7 @@ class TestBuildWritePipeline:
         engine.register_pipeline(SQL_WRITE_PIPELINE_NAME,
                                  build_sql_write_pipeline(RenderOptions(identifier_quote="`")))
         ctx = ExecutionContext(source={}, dest={}, engine=engine)
-        frag = engine.run_pipeline(SQL_WRITE_PIPELINE_NAME, {"$col": "id"}, ctx).dest
+        frag = engine.run_pipeline(SQL_WRITE_PIPELINE_NAME, {"$col": "id"}, ctx).value
         assert frag["sql"] == "`id`"
 
 

@@ -1,7 +1,7 @@
 from typing import Any
 
-from j_perm import ActionHandler, ExecutionContext, ActionMatcher
-from j_perm.core import Compound, CompiledSpec
+from ..core import ActionHandler, ActionMatcher, Compound, CompiledSpec, ExecutionContext
+from ..errors import JPermError, LimitRecursionError, python_stack_exhausted
 from .signals import ReturnSignal, ExitSignal
 
 
@@ -19,6 +19,18 @@ class CallMatcher(ActionMatcher):
 
     def matches(self, step: Any) -> bool:
         return isinstance(step, dict) and "$func" in step
+
+
+#: metadata key: stack of the contexts that called the functions now running.
+#: One list shared by every copy of the run's metadata (see Engine.process_value).
+CALLERS_KEY = "_function_callers"
+
+
+def _caller(ctx: ExecutionContext) -> ExecutionContext:
+    """The context a function body is derived from: the innermost running
+    call's context (so the caller's sandbox applies), else *ctx* (the definer)."""
+    callers = ctx.metadata.get(CALLERS_KEY)
+    return callers[-1] if callers else ctx
 
 
 class DefHandler(ActionHandler, Compound):
@@ -61,7 +73,7 @@ class DefHandler(ActionHandler, Compound):
             if len(args) != len(params):
                 raise ValueError(f"Expected {len(params)} arguments, got {len(args)} for function '{function_name}'")
             try:
-                call_ctx = ctx.metadata.get('_current_call_ctx', ctx)
+                call_ctx = _caller(ctx)
 
                 copy_args = {}
                 if context == "new":
@@ -75,6 +87,7 @@ class DefHandler(ActionHandler, Compound):
 
                 ctx_copy = call_ctx.copy(
                     new_temp_read_only={param: arg for param, arg in zip(params, args)},
+                    new_call=True,
                     **copy_args
                 )
                 if compiled_body is not None:
@@ -91,9 +104,10 @@ class DefHandler(ActionHandler, Compound):
                 raise  # $exit unwinds the whole script — bypass on_failure
             except Exception as e:
                 if on_failure is not None:
-                    call_ctx = ctx.metadata.get('_current_call_ctx', ctx)
+                    call_ctx = _caller(ctx)
                     ctx_copy = call_ctx.copy(
                         new_temp_read_only={param: arg for param, arg in zip(params, args)},
+                        new_call=True,
                     )
                     if compiled_on_failure is not None:
                         return compiled_on_failure.run(ctx_copy)
@@ -136,6 +150,7 @@ class CallHandler(ActionHandler):
         functions = ctx.metadata.get("__functions__", {})
         if function_name not in functions:
             raise ValueError(f"Function '{function_name}' is not defined.")
+        ctx.engine.guard(ctx, "functions", function_name)
 
         # Process arguments through value pipeline
         args = [ctx.engine.process_value(arg, ctx) for arg in raw_args]
@@ -148,24 +163,22 @@ class CallHandler(ActionHandler):
         try:
             # Check recursion depth
             if len(call_stack) > ctx.engine.max_function_recursion_depth:
-                raise RecursionError(
+                raise LimitRecursionError(
                     f"Function recursion depth ({len(call_stack)}) "
                     f"exceeded maximum ({ctx.engine.max_function_recursion_depth})"
                 )
 
             function = functions[function_name]
-            # Store current context for function to use
-            old_call_ctx = ctx.metadata.get('_current_call_ctx')
-            ctx.metadata['_current_call_ctx'] = ctx
+            callers = ctx.metadata.setdefault(CALLERS_KEY, [])
+            callers.append(ctx)  # the body runs with the caller's context (and sandbox)
             try:
-                result = function(*args)
-                return result
+                return function(*args)
+            except RecursionError as e:
+                if isinstance(e, LimitRecursionError):
+                    raise
+                raise python_stack_exhausted(len(call_stack)) from None
             finally:
-                # Restore previous context
-                if old_call_ctx is None:
-                    ctx.metadata.pop('_current_call_ctx', None)
-                else:
-                    ctx.metadata['_current_call_ctx'] = old_call_ctx
+                callers.pop()
         finally:
             # Pop from call stack
             call_stack.pop()
@@ -177,11 +190,6 @@ class RaiseMatcher(ActionMatcher):
 
     def matches(self, step: Any) -> bool:
         return isinstance(step, dict) and "$raise" in step
-
-
-class JPermError(Exception):
-    """Custom error raised by the $raise operation."""
-    pass
 
 
 class RaiseHandler(ActionHandler):

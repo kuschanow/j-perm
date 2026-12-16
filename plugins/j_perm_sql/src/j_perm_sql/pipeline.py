@@ -40,7 +40,9 @@ def _build_pipeline(specials: dict) -> Pipeline:
             name="sql_special",
             priority=10,
             matcher=SpecialMatcher(set(specials)),
-            handler=SpecialResolveHandler(specials),
+            # SQL constructs are query grammar, not abilities: not reported to
+            # sandboxes (values they read still pass the ``read`` rules)
+            handler=SpecialResolveHandler(specials, guard_kind=None),
         )
     )
     registry.register(
@@ -51,7 +53,9 @@ def _build_pipeline(specials: dict) -> Pipeline:
             handler=IdentityHandler(),
         )
     )
-    return Pipeline(registry=registry, track_execution=True)
+    # rendering is part of the sql step: not counted against max_operations
+    return Pipeline(registry=registry, track_execution=True, count_operations=False,
+                    builds="value")
 
 
 def build_sql_pipeline(opts: RenderOptions | None = None) -> Pipeline:

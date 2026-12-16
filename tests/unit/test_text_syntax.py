@@ -298,7 +298,27 @@ def test_logical_and_or_not_coalesce():
     assert one('/r = $(/a) and $(/b)')["value"] == {"$and": [{"$ref": "/a"}, {"$ref": "/b"}]}
     assert one('/r = $(/a) or $(/b)')["value"] == {"$or": [{"$ref": "/a"}, {"$ref": "/b"}]}
     assert one('/r = not $(/a)')["value"] == {"$not": {"$ref": "/a"}}
-    assert one('/r = $(/a) ?? 1')["value"] == {"$or": [{"$ref": "/a"}, 1]}
+    assert one('/r = $(/a) ?? 1')["value"] == {
+        "$coalesce": [{"$ref": "/a", "$default": None}, 1]}
+    assert one('/r = $(/a ?? 0) ?? $(/b) ?? 2')["value"] == {"$coalesce": [
+        {"$ref": "/a", "$default": 0}, {"$ref": "/b", "$default": None}, 2]}
+    assert one('/r = 1 ?? $(/b) raw')["value"] == {
+        "$coalesce": [1, {"$ref": "/b", "$raw": True}]}
+
+
+def test_coalesce_is_null_only():
+    eng = build_default_engine()
+    res = eng.apply('/a = $(/z) ?? 5; /b = $(/missing) ?? "d"; /c = $(/n) ?? 1; '
+                    '/d = "" ?? "x"; /e = false ?? true; /f = $(/n) ?? $(/n)',
+                    source={"z": 0, "n": None}, dest={})
+    assert res == {"a": 0, "b": "d", "c": 1, "d": "", "e": False, "f": None}
+
+
+async def test_coalesce_async():
+    eng = build_default_async_engine()
+    res = await eng.apply_async('/a = $(/z) ?? 5; /b = $(/n) ?? 1; /c = $(/n) ?? $(/n)',
+                                source={"z": 0, "n": None}, dest={})
+    assert res == {"a": 0, "b": 1, "c": None}
 
 
 def test_ternary():
@@ -495,10 +515,9 @@ def test_compile_mixed():
     assert compiled.apply(source={}, dest={}) == {"a": 1, "b": 2}
 
 
-def test_async_text():
-    import asyncio
+async def test_async_text():
     aeng = build_default_async_engine()
-    r = asyncio.run(aeng.apply_async('/x = $(/y) + 1', source={"y": 9}, dest={}))
+    r = await aeng.apply_async('/x = $(/y) + 1', source={"y": 9}, dest={})
     assert r == {"x": 10}
 
 

@@ -40,6 +40,7 @@ the builder)::
 """
 from __future__ import annotations
 
+import copy
 import dataclasses
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional, Protocol, Union, runtime_checkable
@@ -83,7 +84,7 @@ class Limits:
     # global
     value_max_depth: int = 50
     max_operations: int = 1_000_000
-    max_function_recursion_depth: int = 100
+    max_function_recursion_depth: int = 50
     # loops / iteration
     max_loop_iterations: int = 10_000
     max_foreach_items: int = 100_000
@@ -91,9 +92,13 @@ class Limits:
     # regex
     regex_timeout: float = 2.0
     regex_allowed_flags: Optional[int] = None
+    regex_max_matches: int = 100_000
     # math
     pow_max_base: float = 1e6
     pow_max_exponent: float = 1000
+    pow_max_result: float = 1e15
+    list_max_items: int = 1_000_000
+    deserialize_max_nodes: int = 1_000_000
     mul_max_string_result: int = 1_000_000
     mul_max_operand: float = 1e9
     add_max_number_result: float = 1e15
@@ -103,6 +108,7 @@ class Limits:
     str_max_split_results: int = 100_000
     str_max_join_result: int = 10_000_000
     str_max_replace_result: int = 10_000_000
+    template_max_result: int = 10_000_000
 
     def replace(self, **changes: Any) -> "Limits":
         """Return a copy with *changes* applied."""
@@ -126,8 +132,12 @@ class Limits:
             map_filter_max_items=10_000,
             regex_timeout=0.5,
             regex_allowed_flags=re.IGNORECASE | re.MULTILINE,
+            regex_max_matches=10_000,
             pow_max_base=1e4,
             pow_max_exponent=100,
+            pow_max_result=1e12,
+            list_max_items=100_000,
+            deserialize_max_nodes=100_000,
             mul_max_string_result=100_000,
             mul_max_operand=1e6,
             add_max_number_result=1e12,
@@ -136,6 +146,7 @@ class Limits:
             str_max_split_results=10_000,
             str_max_join_result=1_000_000,
             str_max_replace_result=1_000_000,
+            template_max_result=1_000_000,
         )
 
 
@@ -207,6 +218,11 @@ class EngineBuilder:
                       instead of the built-in set (e.g. one of the maps from
                       :mod:`j_perm.construct_groups`).
         text_syntax:  register the text-syntax stage (string steps in a spec).
+        data:         ``"expand"`` (default) — values read from the data that
+                      look like spec (``${…}``, ``{"$ref": …}``) are evaluated
+                      too, until the result stops changing; ``"literal"`` —
+                      one pass, data is never interpreted (``$expand`` opts in).
+                      A region can switch to literal mode with ``$literal``.
         trace_logging, trace_repr_max:  see the Logging docs.
 
     All ``add_*`` methods and :meth:`use` return the builder, so calls chain.
@@ -221,9 +237,13 @@ class EngineBuilder:
             core: bool = True,
             constructs: Optional[Mapping[str, Callable[..., Any]]] = None,
             text_syntax: bool = True,
+            data: str = "expand",
             trace_logging: bool = False,
             trace_repr_max: Optional[int] = 200,
     ) -> None:
+        if data not in ("expand", "literal"):
+            raise ValueError(f'data must be "expand" or "literal", got {data!r}')
+        self.data = data
         self.limits = limits if limits is not None else Limits()
         self.text_syntax = text_syntax
         self.trace_logging = trace_logging
@@ -239,6 +259,13 @@ class EngineBuilder:
         self._excluded: set[str] = set()
         self._hooks: list[Callable[[Engine, BuildContext], None]] = []
         self._plugins: list[Any] = []
+        self._restrictions: dict[str, Any] = {}
+        self._groups: list[tuple] = []
+        self._namespaces: dict[str, Any] = {}
+        self._roles: dict[str, str] = {}
+        from .namespaces import BUILTIN_NAMESPACES
+        for ns in BUILTIN_NAMESPACES:   # registered like any other namespace
+            self.add_namespace(ns)
         if core:
             self.use(CorePlugin(constructs=constructs))
 
@@ -317,9 +344,93 @@ class EngineBuilder:
         self._unescape[name] = UnescapeRule(name=name, priority=priority, unescape=fn)
         return self
 
+    def add_restriction(self, restriction: Any) -> "EngineBuilder":
+        """Register a sandbox restriction type (a
+        :class:`~j_perm.sandbox.Restriction`; its ``kind`` is the key used in
+        sandbox specs).  Report subjects of that kind with ``engine.guard``."""
+        kind = getattr(restriction, "kind", None)
+        if not isinstance(kind, str) or not kind:
+            raise TypeError(f"not a restriction (needs a non-empty .kind): {restriction!r}")
+        self._restrictions[kind] = restriction
+        return self
+
+    def has_restriction(self, kind: str) -> bool:
+        """Whether a restriction type *kind* is registered (so far)."""
+        return kind in self._restrictions
+
+    def add_restriction_group(self, kind: str, group: str,
+                              members: Any) -> "EngineBuilder":
+        """Name a set of subjects of *kind* (``ops``: ``loops`` → ``foreach``,
+        ``while``) so sandboxes can allow / deny them together.  Members may
+        be ``fnmatch`` patterns.  Adding to an existing group extends it."""
+        self._groups.append((kind, group, (members,) if isinstance(members, str) else tuple(members)))
+        return self
+
+    def add_namespace(self, name: Any, *aliases: str, writable: bool = False,
+                      scope: str = "run", initial: Optional[Callable[[], Any]] = None,
+                      copy_in: bool = False, prepare: Optional[Callable[[Any], Any]] = None,
+                      read: Optional[Callable[[Any], Any]] = None,
+                      write: Optional[Callable[[Any], Any]] = None,
+                      replace: Optional[Callable[[Any, Any], None]] = None) -> "EngineBuilder":
+        """Register a namespace (``secrets:/…``).  The built-ins ``source``,
+        ``dest``, ``args`` and ``temp`` are registered the same way; a later
+        registration under the same name replaces the earlier one.
+
+        Args:
+            name:     the name, or a ready :class:`~j_perm.namespaces.Namespace`
+                      (then no other argument is allowed).
+            aliases:  other names (``"sec"``, or a symbol such as ``"$"``…
+                      only ``@ & ! _`` are valid one-character aliases).
+            writable: pointers into it may be written.
+            scope:    ``"run"`` (one root per run, default), ``"context"``
+                      (follows context copies, like ``dest``) or ``"frame"``
+                      (fresh for every function call, like ``args``).
+            initial:  factory for a root that was not given (default ``{}``).
+            copy_in:  deep-copy the data passed to ``apply(namespaces=…)``.
+            prepare:  any other transformation of that data (instead of
+                      *copy_in*).
+            read, write, replace:  hooks that compute / store the root
+                      elsewhere: ``read(ctx) -> root``, ``write(ctx) -> root``
+                      to modify in place, ``replace(ctx, value)``.
+
+        Its data is passed per run: ``engine.apply(..., namespaces={name: data})``.
+        """
+        from .namespaces import Namespace
+        if isinstance(name, Namespace):
+            if aliases or writable or scope != "run" or initial or copy_in or prepare \
+                    or read or write or replace:
+                raise TypeError("add_namespace(Namespace(...)) takes no other arguments")
+            ns = name
+        else:
+            if copy_in and prepare is not None:
+                raise ValueError("add_namespace: give copy_in or prepare, not both")
+            ns = Namespace(name, tuple(aliases), writable=writable, scope=scope,
+                           initial=initial,
+                           prepare=copy.deepcopy if copy_in else prepare,
+                           read=read, write=write, replace=replace)
+        self._namespaces[ns.name] = ns
+        return self
+
+    def namespace_roles(self, *, default_read: Optional[str] = None,
+                        default_write: Optional[str] = None, input: Optional[str] = None,
+                        result: Optional[str] = None) -> "EngineBuilder":
+        """Choose which namespace plays which part (names, not aliases):
+
+        * ``default_read``  — pointers without prefix (default ``source``);
+        * ``default_write`` — writes without prefix (default ``dest``);
+        * ``input``         — gets ``apply(source=…)`` (default ``source``);
+        * ``result``        — gets ``apply(dest=…)``; ``apply`` returns it
+          (default ``dest``).
+        """
+        for role, value in (("default_read", default_read), ("default_write", default_write),
+                            ("input", input), ("result", result)):
+            if value is not None:
+                self._roles[role] = value
+        return self
+
     def exclude(self, *names: str) -> "EngineBuilder":
-        """Leave out operations (``"foreach"``), constructs (``"$regex_match"``)
-        or stages by name — e.g. to sandbox untrusted specs."""
+        """Leave out operations (``"foreach"``), constructs (``"$regex_match"``),
+        stages or namespaces (``"temp"``) by name."""
         self._excluded.update(names)
         return self
 
@@ -374,7 +485,8 @@ class EngineBuilder:
                                           matcher=SpecialMatcher(keys), handler=special_cls(specials)))
         value_reg.register(ActionNode(
             name="template", priority=8, matcher=TemplMatcher(),
-            handler=TemplSubstHandler(casters=bctx.casters, expr_resolvers=self._prefixes)))
+            handler=TemplSubstHandler(casters=bctx.casters, expr_resolvers=self._prefixes,
+                                      max_result_length=self.limits.template_max_result)))
         container = AsyncRecursiveDescentHandler() if is_async else RecursiveDescentHandler()
         value_reg.register(ActionNode(name="container", priority=5,
                                       matcher=ContainerMatcher(keys), handler=container))
@@ -390,20 +502,24 @@ class EngineBuilder:
                 name=name, priority=reg.extra["priority"],
                 matcher=reg.extra["matcher"] or OpMatcher(name), handler=reg.make(bctx)))
         stages = build_default_shorthand_stages()
-        main = Pipeline(stages=stages, registry=main_reg, track_execution=True)
+        main = Pipeline(stages=stages, registry=main_reg, track_execution=True,
+                        guard_kind="ops")
 
         lim = self.limits
         engine = Engine(
             resolver=PointerResolver(),
             processor=PointerProcessor(),
             main_pipeline=main,
-            value_pipeline=Pipeline(registry=value_reg),
+            value_pipeline=Pipeline(registry=value_reg, count_operations=False, builds="value"),
             value_max_depth=lim.value_max_depth,
             unescape_rules=list(self._unescape.values()),
             max_operations=lim.max_operations,
             max_function_recursion_depth=lim.max_function_recursion_depth,
             trace_logging=self.trace_logging,
             trace_repr_max=self.trace_repr_max,
+            literal_data=self.data == "literal",
+            namespaces=self._namespace_table(),
+            restrictions=self._restriction_table(),
         )
         for name, reg in self._stages.items():
             if name in excluded:
@@ -418,6 +534,26 @@ class EngineBuilder:
         for hook in self._hooks:
             hook(engine, bctx)
         return engine
+
+
+    def _namespace_table(self) -> Any:
+        from .namespaces import NamespaceTable
+        # a namespace name must not read as a caster (${int:/x}) or template prefix
+        reserved = set(self._casters) | set(self._prefixes)
+        return NamespaceTable(
+            [ns for ns in self._namespaces.values() if ns.name not in self._excluded],
+            roles=self._roles, reserved=reserved)
+
+    def _restriction_table(self) -> dict:
+        from .sandbox import NameRestriction
+        table = dict(self._restrictions)
+        for kind, group, members in self._groups:
+            restriction = table.get(kind)
+            if not isinstance(restriction, NameRestriction):
+                raise ValueError(f"restriction group {group!r}: no name-based "
+                                 f"restriction {kind!r} is registered")
+            restriction.add_group(group, members)
+        return table
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -446,7 +582,6 @@ class CorePlugin:
         from .handlers import function as f, function_async as fa
         from .handlers.flow import (BreakHandler, BreakMatcher, ContinueHandler,
                                     ContinueMatcher, ExitHandler, ExitMatcher)
-        from .handlers.template import template_unescape
 
         def set_handler(bctx):
             return bctx.once("core.set", lambda: _mode(bctx, o.SetHandler, oa.AsyncSetHandler)())
@@ -474,7 +609,9 @@ class CorePlugin:
         b.add_op("distinct", factory=simple(o.DistinctHandler, oa.AsyncDistinctHandler))
         b.add_op("assert", factory=simple(o.AssertHandler, oa.AsyncAssertHandler))
         b.add_op("try", factory=simple(o.TryHandler, oa.AsyncTryHandler))
-        b.add_op("deserialize", factory=with_set(o.DeserializeHandler, oa.AsyncDeserializeHandler))
+        b.add_op("deserialize", factory=lambda bctx: _mode(
+            bctx, o.DeserializeHandler, oa.AsyncDeserializeHandler)(
+            set_handler=set_handler(bctx), max_nodes=bctx.limits.deserialize_max_nodes))
         b.add_op("serialize", factory=with_set(o.SerializeHandler, oa.AsyncSerializeHandler))
         b.add_op("encode", factory=with_set(o.EncodeHandler, oa.AsyncEncodeHandler))
         b.add_op("decode", factory=with_set(o.DecodeHandler, oa.AsyncDecodeHandler))
@@ -495,7 +632,56 @@ class CorePlugin:
             for key in _builtin_construct_keys():
                 b.add_construct(key, factory=_builtin_construct(key))
         b.add_construct("$func", factory=lambda bctx: call_handler(bctx).execute)
+
+        # evaluation mode: $literal (step block and value construct) + the
+        # escape removal used by *expand* mode
+        from .handlers import scope as sc
+        from .handlers.template import template_unescape
+        from .matchers import KeyMatcher
+        b.add_op("$literal", factory=lambda bctx: sc.literal_step_handler(bctx.is_async),
+                 matcher=KeyMatcher("$literal"))
+        b.add_construct("$literal", factory=lambda bctx: (
+            sc.literal_construct_async if bctx.is_async else sc.literal_construct))
         b.add_unescape_rule("template", template_unescape, priority=0)
+
+        # sandboxes and namespaces
+        b.add_op("$sandbox", factory=lambda bctx: sc.sandbox_step_handler(bctx.is_async),
+                 matcher=KeyMatcher("$sandbox"))
+        b.add_construct("$sandbox", factory=lambda bctx: (
+            sc.sandbox_construct_async if bctx.is_async else sc.sandbox_construct))
+        b.add_op("namespace", factory=simple(sc.NamespaceHandler, sc.AsyncNamespaceHandler))
+        _install_restrictions(b)
+
+
+def _install_restrictions(b: EngineBuilder) -> None:
+    """The core restriction types and groups (see :mod:`j_perm.sandbox`)."""
+    from .sandbox import NameRestriction, PathRestriction
+    b.add_restriction(PathRestriction("read"))
+    b.add_restriction(PathRestriction("write", write=True))
+    for kind in ("ops", "constructs", "functions", "templates", "namespaces"):
+        b.add_restriction(NameRestriction(kind))
+    for group, members in {
+        "loops": ("foreach", "while"),
+        "branches": ("if", "try"),
+        "functions": ("def", "func", "return", "raise"),
+        "writes": ("set", "copy", "delete", "update", "distinct"),
+        "codecs": ("serialize", "deserialize", "encode", "decode", "hash"),
+        "flow": ("break", "continue", "exit", "assert"),
+        "scopes": ("$literal", "$sandbox", "namespace", "exec"),
+    }.items():
+        b.add_restriction_group("ops", group, members)
+    for group, members in {
+        "regex": ("$regex_*",),
+        "strings": ("$str_*", "$concat"),
+        "math": ("$add", "$sub", "$mul", "$div", "$pow", "$mod", "$round",
+                 "$abs", "$floor", "$ceil", "$sum", "$avg", "$min", "$max"),
+        "logic": ("$and", "$or", "$not", "$if", "$coalesce", "$gt", "$gte",
+                  "$lt", "$lte", "$eq", "$ne", "$in", "$exists"),
+        "collections": ("$len", "$keys", "$values", "$items", "$reverse", "$slice",
+                        "$flatten", "$sort", "$unique", "$map", "$filter"),
+        "eval": ("$expand", "$eval"),
+    }.items():
+        b.add_restriction_group("constructs", group, members)
 
 
 # name → (attribute or factory name, {factory kwarg: Limits field})
@@ -504,6 +690,7 @@ _CONSTRUCTS: dict[str, tuple[str, dict[str, str]]] = {
     "$eval": ("eval_handler", {}),
     "$and": ("and_handler", {}),
     "$or": ("or_handler", {}),
+    "$coalesce": ("coalesce_handler", {}),
     "$not": ("not_handler", {}),
     "$if": ("if_handler", {}),
     "$cast": ("make_cast_handler", {}),
@@ -516,12 +703,15 @@ _CONSTRUCTS: dict[str, tuple[str, dict[str, str]]] = {
     "$in": ("in_handler", {}),
     "$exists": ("exists_handler", {}),
     "$add": ("make_add_handler", {"max_number_result": "add_max_number_result",
-                                  "max_string_result": "add_max_string_result"}),
+                                  "max_string_result": "add_max_string_result",
+                                  "max_list_items": "list_max_items"}),
     "$sub": ("make_sub_handler", {"max_number_result": "sub_max_number_result"}),
     "$mul": ("make_mul_handler", {"max_string_result": "mul_max_string_result",
-                                  "max_operand": "mul_max_operand"}),
+                                  "max_operand": "mul_max_operand",
+                                  "max_list_items": "list_max_items"}),
     "$div": ("div_handler", {}),
-    "$pow": ("make_pow_handler", {"max_base": "pow_max_base", "max_exponent": "pow_max_exponent"}),
+    "$pow": ("make_pow_handler", {"max_base": "pow_max_base", "max_exponent": "pow_max_exponent",
+                                  "max_number_result": "pow_max_result"}),
     "$mod": ("mod_handler", {}),
     "$round": ("round_handler", {}),
     "$str_split": ("make_str_split_handler", {"max_results": "str_max_split_results"}),
@@ -542,9 +732,11 @@ _CONSTRUCTS: dict[str, tuple[str, dict[str, str]]] = {
     "$regex_search": ("make_regex_search_handler", {"timeout": "regex_timeout",
                                                     "allowed_flags": "regex_allowed_flags"}),
     "$regex_findall": ("make_regex_findall_handler", {"timeout": "regex_timeout",
-                                                      "allowed_flags": "regex_allowed_flags"}),
+                                                      "allowed_flags": "regex_allowed_flags",
+                                                      "max_matches": "regex_max_matches"}),
     "$regex_replace": ("make_regex_replace_handler", {"timeout": "regex_timeout",
-                                                      "allowed_flags": "regex_allowed_flags"}),
+                                                      "allowed_flags": "regex_allowed_flags",
+                                                      "max_result_length": "str_max_replace_result"}),
     "$regex_groups": ("make_regex_groups_handler", {"timeout": "regex_timeout",
                                                     "allowed_flags": "regex_allowed_flags"}),
     "$len": ("len_handler", {}),
@@ -566,6 +758,7 @@ _CONSTRUCTS: dict[str, tuple[str, dict[str, str]]] = {
     "$ceil": ("ceil_handler", {}),
     "$map": ("make_map_handler", {"max_items": "map_filter_max_items"}),
     "$filter": ("make_filter_handler", {"max_items": "map_filter_max_items"}),
+    "$expand": ("expand_handler", {}),
     "$raw": ("raw_handler", {}),
 }
 
@@ -581,10 +774,12 @@ def _builtin_construct(key: str) -> Factory:
         from .handlers import constructs as c, constructs_async as ca
         obj = getattr(ca if bctx.is_async else c, attr)
         if key == "$cast":
-            return obj(bctx.casters)
-        if attr.startswith("make_"):
-            return obj(**{arg: getattr(bctx.limits, f) for arg, f in limit_args.items()})
-        return obj
+            fn = obj(bctx.casters)
+        elif attr.startswith("make_"):
+            fn = obj(**{arg: getattr(bctx.limits, f) for arg, f in limit_args.items()})
+        else:
+            fn = obj
+        return c.check_spec_keys(key, fn) if key in c.SPEC_KEYS else fn
 
     return factory
 

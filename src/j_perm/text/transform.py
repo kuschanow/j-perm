@@ -49,13 +49,32 @@ def _unescape(raw):
 
 
 # ---- pointer detection ----------------------------------------------------
-def _is_pointer_literal(value):
-    return isinstance(value, str) and (
-        value.startswith("/") or value[:2] in ("@:", "&:", "!:", "_:")
-    )
+def _is_bare_pointer(node):
+    """``True`` if the expression *node* is just a POINTER token (``/x``,
+    ``dest:/x``), as opposed to a string literal or a computed value."""
+    while is_nt(node):
+        ch = kids(node)
+        if len(ch) != 1:
+            return False
+        node = ch[0]
+    return tname(node) == "POINTER"
 
 
 # ---- expression transform -------------------------------------------------
+def _missing_is_null(v):
+    """``$(/p)`` on the left of ``??``: a missing pointer counts as ``null``."""
+    if isinstance(v, dict) and set(v) == {"$ref"}:
+        return {"$ref": v["$ref"], "$default": None}
+    return v
+
+
+def _coalesce_items(v):
+    """Flatten ``a ?? b ?? c`` (left-assoc.) into one ``$coalesce`` list."""
+    if isinstance(v, dict) and set(v) == {"$coalesce"}:
+        return v["$coalesce"]
+    return [_missing_is_null(v)]
+
+
 def xv(n):
     """Transform an expression node into a j-perm value."""
     name = nt_name(n)
@@ -68,8 +87,8 @@ def xv(n):
 
     if name == "ternary":       # coalesce '?' expr ':' ternary
         return {"$if": xv(ch[0]), "$then": xv(ch[2]), "$else": xv(ch[4])}
-    if name == "coalesce":      # coalesce '??' orx
-        return {"$or": [xv(ch[0]), xv(ch[2])]}
+    if name == "coalesce":      # coalesce '??' orx  -- null-coalescing
+        return {"$coalesce": _coalesce_items(xv(ch[0])) + [_missing_is_null(xv(ch[2]))]}
     if name == "orx":
         return {"$or": [xv(ch[0]), xv(ch[2])]}
     if name == "andx":
@@ -171,6 +190,41 @@ def _args(node):
     return pos, nm
 
 
+def _sandbox_rules(pos, nm, form, with_value=False):
+    """``sandbox(read: deny("secrets:/"), ops: allow("set"), [value])``.
+
+    Named arguments are rules: ``kind: allow(entries…)`` / ``deny(entries…)``
+    (or any expression giving ``{"allow": [...]}``).  Alternatively a single
+    positional expression gives the whole rule set.  The expression form
+    takes the value to evaluate as its last positional argument.
+    """
+    pos = list(pos)
+    value = pos.pop() if with_value and pos else None
+    if with_value and value is None:
+        raise ValueError(f"{form}: missing the value to evaluate")
+    if pos and nm:
+        raise ValueError(f"{form}: give the rules either as kind: allow/deny(...) "
+                         f"arguments or as one expression, not both")
+    if len(pos) > 1:
+        raise ValueError(f"{form}: too many positional arguments")
+    if pos:
+        return pos[0], value
+    rules = {}
+    for kind, rule in nm.items():
+        if isinstance(rule, dict) and set(rule) == {"$func", "args"} \
+                and rule["$func"] in ("allow", "deny"):
+            rule = {rule["$func"]: rule["args"]}
+        rules[kind] = rule
+    return rules, value
+
+
+def _arg_nodes(node):
+    """The expression nodes of the positional arguments in a non-empty `args`."""
+    items = _flatten_list(kids(node)[0], "arg_list", "arg")
+    return [kids(a)[0] for a in items
+            if not (len(kids(a)) == 3 and _is_term(kids(a)[1], ":"))]
+
+
 def _flatten_list(node, list_name, item_name):
     """Flatten left-recursive `L -> L sep item | item` into [item...]."""
     out = []
@@ -258,6 +312,13 @@ def _call(ch):
         return {"$regex_replace": d}
     if name == "concat":
         return {"$concat": pos}
+    if name == "expand":
+        return {"$expand": pos[0]}
+    if name == "literal":
+        return {"$literal": pos[0]}
+    if name == "sandbox":
+        rules, value = _sandbox_rules(pos, nm, "sandbox(...)", with_value=True)
+        return {"$sandbox": rules, "value": value}
     if name in _VAL1:
         return {_VAL1[name]: pos[0]}
     if name in ("sort", "unique", "min", "max"):
@@ -449,7 +510,7 @@ def _foreach(ch):
     var = tval(ch[1])
     src = xv(ch[3])
     d = {"op": "foreach", "as": var}
-    if _is_pointer_literal(src):
+    if _is_bare_pointer(ch[3]):
         d["in"] = src
     else:
         d["in_value"] = src
@@ -542,7 +603,7 @@ def _opfn(ch):
     d = {"op": opname, "path": dst, **nm}
     if pos:
         src = pos[0]
-        if _is_pointer_literal(src):
+        if _is_bare_pointer(_arg_nodes(ch[4])[0]):
             d["from"] = src
         else:
             d["value"] = src
@@ -560,6 +621,11 @@ _STMT = {
     "breakst": lambda ch: {"$break": None}, "continuest": lambda ch: {"$continue": None},
     "exitst": lambda ch: {"$exit": None},
     "execst": _exec, "opst": _op, "opfnst": _opfn, "callstmt": _callstmt,
+    "literalst": lambda ch: {"$literal": xsuite(ch[1])},
+    "sandboxst": lambda ch: {"$sandbox": _sandbox_rules(*_args(ch[2]), "sandbox(...) { }")[0],
+                             "do": xsuite(ch[4])},
+    "namespacest": lambda ch: {"op": "namespace", "name": tval(ch[1]),
+                               **({"value": xv(ch[3])} if len(ch) == 4 else {})},
 }
 
 

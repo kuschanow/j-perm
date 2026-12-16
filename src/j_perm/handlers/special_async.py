@@ -22,6 +22,7 @@ class AsyncSpecialResolveHandler(SpecialResolveHandler, AsyncActionHandler):
     async def execute(self, step: Any, ctx: ExecutionContext) -> Any:
         for key, fn in self._specials.items():
             if key in step:
+                self._guard(key, ctx)
                 result = fn(step, ctx)
                 if inspect.isawaitable(result):
                     result = await result

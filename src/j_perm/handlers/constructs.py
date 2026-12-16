@@ -26,7 +26,10 @@ raw_handler
 
 from __future__ import annotations
 
+from ..errors import FATAL_ERRORS, LimitValueError, LimitRecursionError, LimitTimeoutError
+
 import copy
+import json as _json
 import math
 import re
 from typing import Any, Mapping, Callable
@@ -46,20 +49,100 @@ _MISSING = object()
 # value pipelines.
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _add_reduce(values: list, max_number_result: float, max_string_result: int) -> Any:
+# Keys a construct accepts when its argument is a dict.  An unknown key (a typo
+# such as ``{"$sort": {"by": "/x"}}``) is an error instead of being ignored.
+_STR = ("string",)
+_RX = ("pattern", "string", "flags")
+SPEC_KEYS: dict[str, frozenset] = {k: frozenset(v) for k, v in {
+    "$filter": ("in", "as", "cond"),
+    "$map": ("in", "as", "expr"),
+    "$flatten": ("array", "depth"),
+    "$slice": ("array", "start", "end", "step"),
+    "$sort": ("array", "key", "reverse"),
+    "$unique": ("array", "key"),
+    "$min": ("array", "key"),
+    "$max": ("array", "key"),
+    "$round": ("value", "ndigits", "mode"),
+    "$regex_match": _RX,
+    "$regex_search": _RX,
+    "$regex_findall": _RX,
+    "$regex_groups": _RX + ("named",),
+    "$regex_replace": _RX + ("replacement", "count"),
+    "$str_contains": _STR + ("substring",),
+    "$str_startswith": _STR + ("prefix",),
+    "$str_endswith": _STR + ("suffix",),
+    "$str_join": ("array", "separator"),
+    "$str_strip": _STR + ("chars",),
+    "$str_lstrip": _STR + ("chars",),
+    "$str_rstrip": _STR + ("chars",),
+    "$str_slice": _STR + ("start", "end"),
+    "$str_split": _STR + ("delimiter", "maxsplit"),
+    "$str_replace": _STR + ("old", "new", "count"),
+}.items()}
+
+
+# The argument a construct takes when it is not given an options dict, e.g.
+# ``{"$sort": {"$ref": "/items"}}`` ≡ ``{"$sort": {"array": {"$ref": "/items"}}}``.
+_PRIMARY_KEY = {
+    "$flatten": "array", "$slice": "array", "$sort": "array", "$unique": "array",
+    "$min": "array", "$max": "array", "$round": "value", "$str_join": "array",
+}
+
+
+def check_spec_keys(key: str, fn: Callable) -> Callable:
+    """Wrap construct *fn* to validate a dict argument.
+
+    * a dict holding a ``$``-key is an *expression* (``{"$ref": …}``) and is
+      passed as the construct's primary argument (``array`` / ``value``);
+    * otherwise it is an options dict and unknown keys are rejected.
+
+    Works for sync and async handlers alike (the check runs before *fn*).
+    """
+    allowed = SPEC_KEYS[key]
+    primary = _PRIMARY_KEY.get(key)
+
+    def checked(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
+        spec = node[key]
+        if isinstance(spec, Mapping):
+            if any(isinstance(k, str) and k.startswith("$") for k in spec):
+                if primary is None:
+                    raise ValueError(
+                        f"{key} takes an options dict ({', '.join(sorted(allowed))}), "
+                        f"not an expression")
+                return fn({key: {primary: spec}}, ctx)
+            unknown = [k for k in spec if k not in allowed]
+            if unknown:
+                raise ValueError(
+                    f"{key}: unknown key {unknown[0]!r} (allowed: {', '.join(sorted(allowed))})")
+        return fn(node, ctx)
+
+    checked.__wrapped__ = fn  # type: ignore[attr-defined]
+    checked.__doc__ = fn.__doc__
+    return checked
+
+
+def _add_reduce(values: list, max_number_result: float, max_string_result: int,
+                max_list_items: int = 1_000_000) -> Any:
     result = values[0]
     for val in values[1:]:
+        # size checks happen *before* building the result
+        if isinstance(result, str) and isinstance(val, str):
+            if len(result) + len(val) > max_string_result:
+                raise LimitValueError(
+                    f"Addition result string length {len(result) + len(val)} "
+                    f"exceeds limit of {max_string_result}"
+                )
+        elif isinstance(result, list) and isinstance(val, list):
+            if len(result) + len(val) > max_list_items:
+                raise LimitValueError(
+                    f"Addition result list length {len(result) + len(val)} "
+                    f"exceeds limit of {max_list_items}"
+                )
         result = result + val
-        if isinstance(result, (int, float)):
-            if abs(result) > max_number_result:
-                raise ValueError(
-                    f"Addition result {result} exceeds numeric limit of {max_number_result}"
-                )
-        elif isinstance(result, str):
-            if len(result) > max_string_result:
-                raise ValueError(
-                    f"Addition result string length {len(result)} exceeds limit of {max_string_result}"
-                )
+        if isinstance(result, (int, float)) and abs(result) > max_number_result:
+            raise LimitValueError(
+                f"Addition result exceeds numeric limit of {max_number_result}"
+            )
     return result
 
 
@@ -69,48 +152,73 @@ def _sub_reduce(values: list, max_number_result: float) -> Any:
         result = result - val
         if isinstance(result, (int, float)):
             if abs(result) > max_number_result:
-                raise ValueError(
-                    f"Subtraction result {result} exceeds numeric limit of {max_number_result}"
+                raise LimitValueError(
+                    f"Subtraction result exceeds numeric limit of {max_number_result}"
                 )
     return result
 
 
-def _mul_reduce(values: list, max_string_result: int, max_operand: float) -> Any:
+def _is_num(v: Any) -> bool:
+    return isinstance(v, (int, float))
+
+
+def _short(v: Any) -> str:
+    """A number for an error message (huge ints are not stringified in full)."""
+    if isinstance(v, int) and v.bit_length() > 64:
+        return f"~1e{int(v.bit_length() * 0.30103)}"
+    return str(v)
+
+
+def _mul_reduce(values: list, max_string_result: int, max_operand: float,
+                max_list_items: int = 1_000_000) -> Any:
     result = values[0]
     for val in values[1:]:
-        if isinstance(result, str) and isinstance(val, (int, float)):
-            potential_length = len(result) * abs(val)
-            if potential_length > max_string_result:
-                raise ValueError(
-                    f"String multiplication would create string of length {potential_length}, "
-                    f"exceeding limit of {max_string_result}"
+        seq, times = (result, val) if _is_num(val) else (val, result)
+        if isinstance(seq, (str, list)) and _is_num(times):
+            potential_length = len(seq) * abs(times)
+            limit = max_string_result if isinstance(seq, str) else max_list_items
+            if potential_length > limit:
+                kind = "String" if isinstance(seq, str) else "List"
+                raise LimitValueError(
+                    f"{kind} multiplication would create {kind.lower()} of length {potential_length}, "
+                    f"exceeding limit of {limit}"
                 )
-        elif isinstance(val, str) and isinstance(result, (int, float)):
-            potential_length = len(val) * abs(result)
-            if potential_length > max_string_result:
-                raise ValueError(
-                    f"String multiplication would create string of length {potential_length}, "
-                    f"exceeding limit of {max_string_result}"
-                )
-        elif isinstance(result, (int, float)) and isinstance(val, (int, float)):
+        elif _is_num(result) and _is_num(val):
             if abs(val) > max_operand:
-                raise ValueError(
+                raise LimitValueError(
                     f"Numeric operand {val} exceeds limit of {max_operand}"
                 )
         result = result * val
     return result
 
 
-def _pow_reduce(values: list, max_base: float, max_exponent: float) -> Any:
+def _pow_reduce(values: list, max_base: float, max_exponent: float,
+                max_number_result: float = 1e15) -> Any:
+    """``a ** b ** …`` (left to right) with limits on base, exponent and result.
+
+    The result magnitude is checked *before* computing it (via logarithms), so
+    no huge integer is ever built; a negative base with a fractional exponent
+    (a complex number) is rejected.
+    """
     result = values[0]
-    if isinstance(result, (int, float)) and abs(result) > max_base:
-        raise ValueError(f"Base value {result} exceeds limit of {max_base}")
-    for val in values[1:]:
-        if isinstance(val, (int, float)) and abs(val) > max_exponent:
-            raise ValueError(f"Exponent value {val} exceeds limit of {max_exponent}")
+    if _is_num(result) and abs(result) > max_base:
+        raise LimitValueError(f"Base value {_short(result)} exceeds limit of {max_base}")
+    for i, val in enumerate(values[1:]):
+        if i and _is_num(result) and abs(result) > max_base:
+            # the previous power becomes the next base
+            raise LimitValueError(
+                f"Intermediate result {_short(result)} exceeds base limit of {max_base}")
+        if _is_num(val) and abs(val) > max_exponent:
+            raise LimitValueError(f"Exponent value {val} exceeds limit of {max_exponent}")
+        if _is_num(result) and _is_num(val):
+            if result < 0 and val != int(val):
+                raise ValueError("$pow of a negative base with a fractional exponent "
+                                 "is not a real number")
+            if result != 0 and val > 0 and abs(result) > 1 and (
+                    val * math.log10(abs(result)) > math.log10(max_number_result)):
+                raise LimitValueError(
+                    f"Power result exceeds numeric limit of {max_number_result}")
         result = result ** val
-        if isinstance(result, (int, float)) and abs(result) > max_base:
-            raise ValueError(f"Intermediate result {result} exceeds base limit of {max_base}")
     return result
 
 
@@ -138,7 +246,7 @@ def _split_compute(string: Any, delimiter: Any, maxsplit: Any, max_results: int)
         maxsplit = max_results
     result = string.split(delimiter, maxsplit)
     if len(result) > max_results:
-        raise ValueError(
+        raise LimitValueError(
             f"Split operation would create {len(result)} items, "
             f"exceeding limit of {max_results}"
         )
@@ -150,10 +258,11 @@ def _join_compute(array: Any, separator: Any, max_result_length: int) -> Any:
         raise ValueError(f"$str_join 'array' must be a list, got {type(array).__name__}")
     array_len = len(array)
     if array_len > 0:
-        str_items = [str(item) for item in array]
+        from .template import render_template_value
+        str_items = [render_template_value(item) for item in array]
         total_length = sum(len(s) for s in str_items) + len(separator) * (array_len - 1)
         if total_length > max_result_length:
-            raise ValueError(
+            raise LimitValueError(
                 f"Join operation would create string of length {total_length}, "
                 f"exceeding limit of {max_result_length}"
             )
@@ -164,16 +273,16 @@ def _join_compute(array: Any, separator: Any, max_result_length: int) -> Any:
 def _replace_compute(string: Any, old: Any, new: Any, count: Any, max_result_length: int) -> Any:
     if not isinstance(string, str):
         raise ValueError(f"$str_replace 'string' must be a string, got {type(string).__name__}")
-    if old:
-        occurrences = string.count(old)
-        if count >= 0:
-            occurrences = min(occurrences, count)
-        estimated_length = len(string) - (occurrences * len(old)) + (occurrences * len(new))
-        if estimated_length > max_result_length:
-            raise ValueError(
-                f"Replace operation would create string of length {estimated_length}, "
-                f"exceeding limit of {max_result_length}"
-            )
+    # an empty *old* matches between every character (len + 1 times)
+    occurrences = string.count(old)
+    if count >= 0:
+        occurrences = min(occurrences, count)
+    estimated_length = len(string) - (occurrences * len(old)) + (occurrences * len(new))
+    if estimated_length > max_result_length:
+        raise LimitValueError(
+            f"Replace operation would create string of length {estimated_length}, "
+            f"exceeding limit of {max_result_length}"
+        )
     return string.replace(old, new, count)
 
 
@@ -293,19 +402,24 @@ def _sort_compute(array: Any, key_fn: Any, reverse: bool) -> list:
     return sorted(array, reverse=reverse)
 
 
+def dedupe_marker(v: Any) -> Any:
+    """A hashable stand-in for *v*: dicts / lists compare by their JSON value."""
+    try:
+        hash(v)
+        return v
+    except TypeError:
+        return ("\0json", _json.dumps(v, sort_keys=True, default=repr))
+
+
 def _unique_compute(array: Any, key_fn: Any) -> list:
     if not isinstance(array, (list, tuple)):
         raise ValueError(f"$unique requires a list, got {type(array).__name__}")
     seen: set = set()
     out: list = []
     for item in array:
-        marker = key_fn(item) if key_fn is not None else item
-        try:
-            if marker not in seen:
-                seen.add(marker)
-                out.append(item)
-        except TypeError:
-            # Unhashable marker — always include (matches op: distinct)
+        marker = dedupe_marker(key_fn(item) if key_fn is not None else item)
+        if marker not in seen:
+            seen.add(marker)
             out.append(item)
     return out
 
@@ -335,7 +449,7 @@ def _normalize_map_iterable(key: str, array: Any, max_items: int) -> list:
     if not isinstance(array, (list, tuple)):
         raise ValueError(f"{key} 'in' must be a list or dict, got {type(array).__name__}")
     if len(array) > max_items:
-        raise ValueError(
+        raise LimitValueError(
             f"{key} input size ({len(array)}) exceeds maximum ({max_items})"
         )
     return list(array)
@@ -365,7 +479,7 @@ def _regex_match_compute(key, pattern, string, flags, resolved_flags, timeout):
     try:
         return bool(regex.fullmatch(pattern, string, flags, timeout=timeout))
     except TimeoutError:
-        raise TimeoutError(f"Regex operation exceeded timeout of {timeout}s")
+        raise LimitTimeoutError(f"Regex operation exceeded timeout of {timeout}s")
 
 
 def _regex_search_compute(key, pattern, string, flags, resolved_flags, timeout):
@@ -376,17 +490,29 @@ def _regex_search_compute(key, pattern, string, flags, resolved_flags, timeout):
         match = regex.search(pattern, string, flags, timeout=timeout)
         return match.group(0) if match else None
     except TimeoutError:
-        raise TimeoutError(f"Regex operation exceeded timeout of {timeout}s")
+        raise LimitTimeoutError(f"Regex operation exceeded timeout of {timeout}s")
 
 
-def _regex_findall_compute(key, pattern, string, flags, resolved_flags, timeout):
+def _regex_findall_compute(key, pattern, string, flags, resolved_flags, timeout,
+                           max_matches: int = 100_000):
     if not isinstance(string, str):
         raise ValueError(f"{key} 'string' must be a string, got {type(string).__name__}")
     _validate_regex_flags(key, flags, resolved_flags)
+    out: list = []
     try:
-        return regex.findall(pattern, string, flags, timeout=timeout)
+        compiled = regex.compile(pattern, flags)
+        for m in compiled.finditer(string, timeout=timeout):
+            if len(out) >= max_matches:
+                raise LimitValueError(f"{key} found more than {max_matches} matches")
+            if compiled.groups == 0:
+                out.append(m.group(0))
+            elif compiled.groups == 1:
+                out.append(m.group(1) or "")
+            else:
+                out.append(list(m.groups(default="")))
     except TimeoutError:
-        raise TimeoutError(f"Regex operation exceeded timeout of {timeout}s")
+        raise LimitTimeoutError(f"Regex operation exceeded timeout of {timeout}s")
+    return out
 
 
 def _regex_groups_compute(key, pattern, string, flags, resolved_flags, timeout, named=False):
@@ -396,20 +522,39 @@ def _regex_groups_compute(key, pattern, string, flags, resolved_flags, timeout, 
     try:
         match = regex.search(pattern, string, flags, timeout=timeout)
     except TimeoutError:
-        raise TimeoutError(f"Regex operation exceeded timeout of {timeout}s")
+        raise LimitTimeoutError(f"Regex operation exceeded timeout of {timeout}s")
     if named:
         return dict(match.groupdict()) if match else {}
     return list(match.groups()) if match else []
 
 
-def _regex_replace_compute(pattern, replacement, string, count, flags, resolved_flags, timeout):
+def _regex_replace_compute(pattern, replacement, string, count, flags, resolved_flags, timeout,
+                           max_result_length: int = 10_000_000):
     if not isinstance(string, str):
         raise ValueError(f"$regex_replace 'string' must be a string, got {type(string).__name__}")
     _validate_regex_flags("$regex_replace", flags, resolved_flags)
+    pieces: list[str] = []
+    total = 0
+    last = 0
     try:
-        return regex.sub(pattern, replacement, string, count, flags, timeout=timeout)
+        compiled = regex.compile(pattern, flags)
+        for n, m in enumerate(compiled.finditer(string, timeout=timeout)):
+            if count and n >= count:
+                break
+            piece = string[last:m.start()] + m.expand(replacement)
+            total += len(piece)
+            if total > max_result_length:
+                raise LimitValueError(
+                    f"$regex_replace result exceeds limit of {max_result_length} characters")
+            pieces.append(piece)
+            last = m.end()
     except TimeoutError:
-        raise TimeoutError(f"Regex operation exceeded timeout of {timeout}s")
+        raise LimitTimeoutError(f"Regex operation exceeded timeout of {timeout}s")
+    pieces.append(string[last:])
+    if total + len(string) - last > max_result_length:
+        raise LimitValueError(
+            f"$regex_replace result exceeds limit of {max_result_length} characters")
+    return "".join(pieces)
 
 
 def ref_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
@@ -441,10 +586,44 @@ def ref_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
     dflt = node.get("$default", _MISSING)
     try:
         return copy.deepcopy(ctx.engine.processor.get(ptr, ctx))
+    except FATAL_ERRORS:
+        raise
     except Exception:
         if dflt is not _MISSING:
             return ctx.engine.process_value(copy.deepcopy(dflt), ctx)
         raise
+
+
+def _expand_loop(value: Any, ctx: ExecutionContext, process: Callable[[Any], Any]) -> Any:
+    for _ in range(ctx.engine.value_max_depth):
+        nxt = process(value)
+        if nxt == value:
+            return nxt
+        value = nxt
+    raise LimitRecursionError("$expand: value_max_depth exceeded (the value keeps changing)")
+
+
+def expand_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
+    """``$expand`` construct: treat a computed value as spec and evaluate it.
+
+    Schema::
+
+        {"$expand": <value>}
+
+    By default j-perm evaluates a spec **once** — data read from the source
+    (``$ref``, ``${/x}``, ``copy`` …) is never interpreted, even if it contains
+    ``${…}`` or ``$``-constructs.  ``$expand`` opts in: it evaluates *value*,
+    then re-evaluates the result as spec until it stops changing (bounded by
+    ``value_max_depth``).  Only use it on data you trust.
+
+    Examples::
+
+        # source: {"tmpl": "Hello ${/name}", "name": "Ann"}
+        {"$ref": "/tmpl"}                  → "Hello ${/name}"
+        {"$expand": {"$ref": "/tmpl"}}     → "Hello Ann"
+    """
+    first = ctx.engine.process_value(node["$expand"], ctx)
+    return _expand_loop(first, ctx, lambda v: ctx.engine.process_value(v, ctx))
 
 
 def eval_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
@@ -470,15 +649,7 @@ def eval_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
     # Execute the nested actions with fresh dest, preserving metadata
     eval_ctx = ctx.copy(new_dest={})
 
-    # Temporarily remove _real_dest to prevent @: references from accessing parent dest
-    # This ensures eval is properly isolated
-    old_real_dest = eval_ctx.metadata.pop('_real_dest', None)
-    try:
-        result = ctx.engine.apply_to_context(node["$eval"], eval_ctx)
-    finally:
-        # Restore _real_dest for parent context
-        if old_real_dest is not None:
-            eval_ctx.metadata['_real_dest'] = old_real_dest
+    result = ctx.engine.apply_to_context(node["$eval"], eval_ctx)
 
     if "$select" in node:
         sel_ptr = ctx.engine.process_value(node["$select"], ctx, _unescape=False)
@@ -513,6 +684,30 @@ def and_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
         if not last_result:
             return last_result
     return last_result
+
+
+def coalesce_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
+    """``$coalesce`` construct: the first value that is not ``null``.
+
+    Schema::
+
+        {"$coalesce": [<values>]}
+
+    Values are evaluated left to right and evaluation stops at the first
+    non-``null`` result; ``0``, ``""``, ``false`` and ``[]`` are kept (unlike
+    ``$or``).  Returns ``null`` if every value is ``null``.  This is the text
+    syntax's ``a ?? b``.
+
+    Examples::
+
+        {"$coalesce": [{"$ref": "/nick", "$default": null}, "anonymous"]}
+        {"$coalesce": [0, 5]}   → 0
+    """
+    for action in node["$coalesce"]:
+        result = ctx.engine.process_value(action, ctx)
+        if result is not None:
+            return result
+    return None
 
 
 def or_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
@@ -792,6 +987,7 @@ def exists_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
 def make_add_handler(
         max_number_result: float = 1e15,
         max_string_result: int = 100_000_000,
+        max_list_items: int = 1_000_000,
 ) -> Callable[[Mapping[str, Any], ExecutionContext], Any]:
     """Factory for ``$add`` handler with security limits.
 
@@ -828,7 +1024,7 @@ def make_add_handler(
             raise ValueError("$add requires a list of at least 1 value")
 
         values = [ctx.engine.process_value(v, ctx) for v in node["$add"]]
-        return _add_reduce(values, max_number_result, max_string_result)
+        return _add_reduce(values, max_number_result, max_string_result, max_list_items)
 
     return add_handler
 
@@ -885,6 +1081,7 @@ sub_handler = make_sub_handler()
 def make_mul_handler(
         max_string_result: int = 1_000_000,
         max_operand: float = 1e9,
+        max_list_items: int = 1_000_000,
 ) -> Callable[[Mapping[str, Any], ExecutionContext], Any]:
     """Factory for ``$mul`` handler with security limits.
 
@@ -921,7 +1118,7 @@ def make_mul_handler(
             raise ValueError("$mul requires a list of at least 1 value")
 
         values = [ctx.engine.process_value(v, ctx) for v in node["$mul"]]
-        return _mul_reduce(values, max_string_result, max_operand)
+        return _mul_reduce(values, max_string_result, max_operand, max_list_items)
 
     return mul_handler
 
@@ -963,6 +1160,7 @@ def div_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
 def make_pow_handler(
         max_base: float = 1e6,
         max_exponent: float = 1000,
+        max_number_result: float = 1e15,
 ) -> Callable[[Mapping[str, Any], ExecutionContext], Any]:
     """Factory for ``$pow`` handler with security limits.
 
@@ -999,7 +1197,7 @@ def make_pow_handler(
             raise ValueError("$pow requires a list of at least 1 value")
 
         values = [ctx.engine.process_value(v, ctx) for v in node["$pow"]]
-        return _pow_reduce(values, max_base, max_exponent)
+        return _pow_reduce(values, max_base, max_exponent, max_number_result)
 
     return pow_handler
 
@@ -1221,9 +1419,9 @@ def _concat_compute(parts: Any, max_result_length: int) -> str:
     from .template import render_template_value
     if not isinstance(parts, (list, tuple)):
         raise ValueError(f"$concat requires a list, got {type(parts).__name__}")
-    out = "".join(p if isinstance(p, str) else render_template_value(p) for p in parts)
+    out = "".join(render_template_value(p) for p in parts)
     if len(out) > max_result_length:
-        raise ValueError(
+        raise LimitValueError(
             f"$concat would create string of length {len(out)}, "
             f"exceeding limit of {max_result_length}"
         )
@@ -1614,6 +1812,7 @@ regex_search_handler = make_regex_search_handler()
 def make_regex_findall_handler(
         timeout: float = 2.0,
         allowed_flags: int | None = None,
+        max_matches: int = 100_000,
 ) -> Callable[[Mapping[str, Any], ExecutionContext], Any]:
     """Factory for ``$regex_findall`` handler with security limits.
 
@@ -1646,7 +1845,8 @@ def make_regex_findall_handler(
         pattern = ctx.engine.process_value(spec["pattern"], ctx)
         string = ctx.engine.process_value(spec.get("string", ""), ctx)
         flags = ctx.engine.process_value(spec.get("flags", 0), ctx)
-        return _regex_findall_compute("$regex_findall", pattern, string, flags, resolved_flags, timeout)
+        return _regex_findall_compute("$regex_findall", pattern, string, flags, resolved_flags,
+                                      timeout, max_matches)
 
     return regex_findall_handler
 
@@ -1657,6 +1857,7 @@ regex_findall_handler = make_regex_findall_handler()
 def make_regex_replace_handler(
         timeout: float = 2.0,
         allowed_flags: int | None = None,
+        max_result_length: int = 10_000_000,
 ) -> Callable[[Mapping[str, Any], ExecutionContext], Any]:
     """Factory for ``$regex_replace`` handler with security limits.
 
@@ -1695,7 +1896,7 @@ def make_regex_replace_handler(
         count = ctx.engine.process_value(spec.get("count", 0), ctx)
         flags = ctx.engine.process_value(spec.get("flags", 0), ctx)
         return _regex_replace_compute(
-            pattern, replacement, string, count, flags, resolved_flags, timeout)
+            pattern, replacement, string, count, flags, resolved_flags, timeout, max_result_length)
 
     return regex_replace_handler
 
