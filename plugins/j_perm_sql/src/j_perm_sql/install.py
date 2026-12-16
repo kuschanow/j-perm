@@ -60,7 +60,7 @@ class _SqlPluginBase:
         from .text.block import SqlBlockMatcher, SqlBlockStage, _header_re
         tag = self._default_op
         return (f"{tag}_text", SqlBlockStage(tag, self.op, read_only=self._read_only),
-                SqlBlockMatcher(_header_re(tag)))
+                SqlBlockMatcher(_header_re(tag), tag))
 
     # -- EngineBuilder plugin -----------------------------------------------
 

@@ -67,7 +67,14 @@ More about plugins and builders: [Engine and Builder](Engine-and-Builder), [Exte
 
 ## Text blocks: `sql{ … }` and `sql_write{ … }`
 
-A spec string of the form `[/dest =] sql{ … }` is parsed by the plugin's own SQL parser into an `{"op": "sql", "query": …, "to": "/dest"}` step. Without `/dest =` the result is discarded (typical for writes).
+A `[/dest =] sql{ … }` statement is parsed by the plugin's own SQL parser into an `{"op": "sql", "query": …, "to": "/dest"}` step. Without `/dest =` the result is discarded (typical for writes). A block is a statement like any other: it can share a string with other statements (separated by `;` or a newline) and sit inside `foreach` / `if` / `def` bodies:
+
+```python
+engine.apply('/count = len($(/ids)); foreach id in /ids { /rows[] = sql{ select a from t where id = $(&:/id) } }',
+             source={"ids": [1, 2]}, dest={})
+# two queries: SELECT "a" FROM "t" WHERE "id" = ?  with [1], then with [2]
+# → {"count": 2, "rows": [<rows of the 1st query>, <rows of the 2nd query>]}
+```
 
 ```python
 from j_perm import EngineBuilder
@@ -112,7 +119,7 @@ Rules:
 * **Both quote styles are string values**, not identifiers: `name = "x"` compares with the string `x`. Escape a quote with a backslash (`'it\'s'`); SQL's doubled `''` is not supported.
 * **The `WHERE` guard**: `update` / `delete` without a `where` must end in `all`, otherwise it is a syntax error.
 * **`sql{ … }` is read-only**: a block that parses to `INSERT`/`UPDATE`/`DELETE` raises `ValueError: sql{ … } is read-only; use sql_write{ … }`.
-* **One block per string**: a block must be the whole spec string (`'/rows = sql{ … }; /x = 1'` is an error). Put it in its own list element. Because the block is recognised per string step, it cannot appear inside a text block (`if … { /r = sql{ … } }` does not parse); where a nested body is needed, use JSON with string items — `{"op": "foreach", "in": "/ids", "as": "id", "do": ["/r = sql{ select a from t where id = $(&:/id) }"]}` — or the JSON form of the query.
+* **Where a block is recognised**: where a statement may start — at the start of the string, after `;`, a newline, `{` or `}`. `sql{` inside a `"…"` string or a `# …` comment is plain text. A block is a statement, not an expression: `/x = 1 + sql{ … }` is a syntax error.
 * **Anything the grammar lacks** — `LIKE`, `IS NULL`, `BETWEEN`, subqueries, `UNION`, CTEs, window functions, schema-qualified tables, a bound `LIMIT` — is available in the [JSON form](#json-query-form). Note that `= null` renders `"x" = ?` with `None`, which never matches in SQL; use `$is_null`.
 
 `text_syntax=False` registers only the operation.

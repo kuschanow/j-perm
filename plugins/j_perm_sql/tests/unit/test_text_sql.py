@@ -240,10 +240,85 @@ def test_unbalanced_braces():
         eng.apply('sql{ select * from t ', source={}, dest={})
 
 
-def test_trailing_text_after_block():
+def test_trailing_text_after_block_is_parsed_as_text():
     eng, _ = _sql_engine()
-    with pytest.raises(ValueError):
+    with pytest.raises(SyntaxError):          # `extra` is not a statement
         eng.apply('sql{ select * from t } extra', source={}, dest={})
+
+
+# ───────────────────────── blocks among other statements ───────────────────
+
+def test_block_with_statements_on_one_line():
+    eng, calls = _sql_engine()
+    r = eng.apply('/a = 1; /rows = sql{ select id from t where x = $(/x) }; /b = $(/x) + 1',
+                  source={"x": 5}, dest={})
+    assert r == {"a": 1, "rows": [{"ok": 1}], "b": 6}
+    assert calls == [('SELECT "id" FROM "t" WHERE "x" = ?', [5])]
+
+
+def test_block_between_lines_and_several_blocks():
+    eng, calls = _sql_engine()
+    r = eng.apply('/a = 1\n/r1 = sql{ select a from t }\n\n  /r2[] = sql{ select b from u }  \n/z = 2',
+                  source={}, dest={})
+    assert r == {"a": 1, "r1": [{"ok": 1}], "r2": [[{"ok": 1}]], "z": 2}
+    assert [c[0] for c in calls] == ['SELECT "a" FROM "t"', 'SELECT "b" FROM "u"']
+
+
+def test_block_inside_foreach_and_if():
+    eng, calls = _sql_engine()
+    r = eng.apply('foreach u in /users { if $(&:/u/on) { /r[] = sql{ select id from t where id = $(&:/u/id) } } }',
+                  source={"users": [{"id": 1, "on": True}, {"id": 2, "on": False}]}, dest={})
+    assert r == {"r": [[{"ok": 1}]]}
+    assert calls == [('SELECT "id" FROM "t" WHERE "id" = ?', [1])]
+
+
+def test_braces_and_semicolons_inside_sql_strings():
+    eng, calls = _sql_engine()
+    eng.apply("/r = sql{ select id from t where s = 'a;b}{c' and q = \"x}\\\"\" and z = 'q\\'}' }; /k = 1",
+              source={}, dest={})
+    assert calls[0][1] == ['a;b}{c', 'x}"', "q'}"]
+
+
+def test_blocks_in_strings_and_comments_are_text():
+    eng, calls = _sql_engine()
+    r = eng.apply('/s = "sql{ select 1 }"  # sql{ select 2 }\n/k = "\\"sql{"',
+                  source={}, dest={})
+    assert r == {"s": "sql{ select 1 }", "k": '"sql{'} and calls == []
+
+
+def test_write_block_with_statements():
+    eng, calls = _write_engine()
+    r = eng.apply('sql_write{ update t set a = $(/v) where id = 1 }; /done = true',
+                  source={"v": 'O"Brien\\n'}, dest={})
+    assert r == {"done": True}
+    assert calls[0][1] == ['O"Brien\\n', 1]
+
+
+def test_read_only_checked_in_mixed_text():
+    eng, _ = _sql_engine()
+    with pytest.raises(ValueError, match="read-only"):
+        eng.apply('/a = 1; sql{ delete from t all }', source={}, dest={})
+
+
+def test_unbalanced_quote_in_block():
+    eng, _ = _sql_engine()
+    with pytest.raises(ValueError, match="unbalanced"):
+        eng.apply("/a = 1; sql{ select * from t where s = 'x }", source={}, dest={})
+
+
+def test_mixed_block_compiles():
+    eng, calls = _sql_engine()
+    eng.compile('/a = 1; /rows = sql{ select id from t }').apply(source={}, dest={})
+    assert calls == [('SELECT "id" FROM "t"', [])]
+
+
+def test_text_literal_round_trips_through_the_text_parser():
+    from j_perm.text import parse_text
+    from j_perm_sql.text.block import _text_literal
+    step = {"op": "sql", "to": "/r/-", "query": parse_sql(
+        "select a from t where b = 'x\"y\\\\z\n\t\r é' and c > 1.5 and d in (1, 2)")}
+    step["query"]["$select"]["flags"] = [True, False, None]
+    assert parse_text(_text_literal(step)) == [step]
 
 
 def test_text_syntax_disabled_on_install():
