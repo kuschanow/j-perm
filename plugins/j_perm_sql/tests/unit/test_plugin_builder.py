@@ -1,0 +1,47 @@
+"""SqlPlugin / SqlWritePlugin through EngineBuilder."""
+from j_perm import EngineBuilder
+
+from j_perm_sql import SqlPlugin, SqlWritePlugin
+
+
+def _recorder(result):
+    calls = []
+
+    def executor(sql, params):
+        calls.append((sql, params))
+        return result
+
+    return executor, calls
+
+
+def test_sql_plugin_sync():
+    ex, calls = _recorder([{"id": 1}])
+    eng = EngineBuilder().use(SqlPlugin(ex)).build()
+    out = eng.apply('/rows = sql{ SELECT id FROM users WHERE age >= 18 }', source={}, dest={})
+    assert out == {"rows": [{"id": 1}]}
+    assert calls[0][0].startswith('SELECT "id" FROM "users"')
+
+
+def test_both_plugins_and_custom_op_without_text():
+    ex, calls = _recorder({"rowcount": 1})
+    eng = (EngineBuilder()
+           .use(SqlPlugin(ex, paramstyle="format", op="q", text_syntax=False))
+           .use(SqlWritePlugin(ex, paramstyle="format"))
+           .build())
+    eng.apply({"op": "q", "to": "/r", "query": {"$select": {
+        "columns": [{"$col": {"name": "id"}}], "from": {"table": "t"}}}}, source={}, dest={})
+    eng.apply('sql_write{ DELETE FROM t WHERE id = 1 }', source={}, dest={})
+    assert [c[0].split()[0] for c in calls] == ["SELECT", "DELETE"]
+    assert "%s" in calls[1][0]
+
+
+async def test_async_executor_on_async_engine():
+    calls = []
+
+    async def ex(sql, params):
+        calls.append(sql)
+        return [{"n": 1}]
+
+    eng = EngineBuilder().use(SqlPlugin(ex)).build_async()
+    out = await eng.apply_async('/rows = sql{ SELECT n FROM t }', source={}, dest={})
+    assert out == {"rows": [{"n": 1}]} and len(calls) == 1

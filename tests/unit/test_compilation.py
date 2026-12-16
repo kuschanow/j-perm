@@ -12,6 +12,7 @@ import pytest
 import logging
 
 from j_perm import (
+    Limits,
     build_default_engine,
     Compound,
     CompiledStep,
@@ -620,7 +621,7 @@ class TestErrorPropagation:
             compiled.apply(source={}, dest={})
 
     def test_operation_limit_in_compiled(self):
-        engine = build_default_engine(max_operations=1)
+        engine = build_default_engine(limits=Limits(max_operations=1))
         spec = [
             {"op": "set", "path": "/a", "value": 1},
             {"op": "set", "path": "/b", "value": 2},
@@ -815,7 +816,7 @@ class TestRunCompiledEdgeCases:
         engine.main_pipeline._middlewares.clear()
 
     def test_operation_limit_in_run_compiled(self):
-        engine = build_default_engine(max_operations=0)
+        engine = build_default_engine(limits=Limits(max_operations=0))
         spec = [{"op": "set", "path": "/x", "value": 1}]
         compiled = engine.compile(spec)
         with pytest.raises(RuntimeError, match="Operation limit exceeded"):
@@ -937,7 +938,7 @@ class TestRunCompiledAsyncEdgeCases:
 
     def test_operation_limit_in_run_compiled_async(self):
         import asyncio
-        engine = build_default_engine(max_operations=0)
+        engine = build_default_engine(limits=Limits(max_operations=0))
         spec = [{"op": "set", "path": "/x", "value": 1}]
         compiled = engine.compile(spec)
 
@@ -1168,7 +1169,7 @@ class TestForeachExecuteCompiledEdgeCases:
         assert result == {"last": ["a", 1]}
 
     def test_execute_compiled_max_items_exceeded(self):
-        engine = build_default_engine(max_foreach_items=2)
+        engine = build_default_engine(limits=Limits(max_foreach_items=2))
         spec = [{"op": "foreach", "in": "/items", "as": "i",
                  "do": [{"op": "set", "path": "/r", "value": 1}]}]
         compiled = engine.compile(spec)
@@ -1271,7 +1272,7 @@ class TestWhileExecuteCompiledEdgeCases:
 
     def test_execute_compiled_while_max_iterations_exceeded(self):
         """Max iterations error in execute_compiled (line 424)."""
-        engine = build_default_engine(max_loop_iterations=2)
+        engine = build_default_engine(limits=Limits(max_loop_iterations=2))
         spec = [{"op": "while", "cond": True,
                  "do": [{"op": "set", "path": "/n", "value": {"$add": ["${@:/n}", 1]}}]}]
         compiled = engine.compile(spec)

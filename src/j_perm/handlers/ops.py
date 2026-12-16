@@ -25,8 +25,6 @@ import json as _json
 from typing import Any, Mapping
 from urllib.parse import quote as _url_quote, unquote as _url_unquote
 
-import yaml as _yaml
-
 from ..core import ActionHandler, Compound, CompiledSpec, ExecutionContext
 from .merge import deep_update
 from .signals import BreakSignal, ContinueSignal, ReturnSignal, ExitSignal
@@ -959,11 +957,22 @@ class DeserializeHandler(ActionHandler):
         )
 
 
+def _yaml():
+    """Import PyYAML lazily: it is an optional extra (``pip install j-perm[yaml]``)."""
+    try:
+        import yaml
+    except ImportError:  # pragma: no cover - exercised only without the extra
+        raise ImportError(
+            'format "yaml" needs PyYAML: pip install "j-perm[yaml]"'
+        ) from None
+    return yaml
+
+
 def _parse_format(fmt: str, raw: str) -> Any:
     if fmt in ("json", "pretty_json"):
         return _json.loads(raw)
     # fmt == "yaml"
-    return _yaml.safe_load(raw)
+    return _yaml().safe_load(raw)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -979,7 +988,7 @@ def _serialize_format(fmt: str, value: Any) -> str:
     if fmt == "pretty_json":
         return _json.dumps(value, ensure_ascii=False, indent=2)
     # fmt == "yaml"
-    return _yaml.safe_dump(value, sort_keys=False, allow_unicode=True)
+    return _yaml().safe_dump(value, sort_keys=False, allow_unicode=True)
 
 
 class SerializeHandler(ActionHandler):

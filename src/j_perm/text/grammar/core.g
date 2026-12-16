@@ -2,6 +2,7 @@ grammar earley
 start program
 
 program -> block
+program -> EXPR_MODE nls expr nls
 
 block -> seps_opt
 block -> seps_opt stmts
@@ -34,9 +35,10 @@ stmt -> opst
 stmt -> opfnst
 stmt -> callstmt
 
-suite -> ':' NEWLINE INDENT block DEDENT
-suite -> ':' stmt
 suite -> '{' block '}'
+
+nls ->
+nls -> nls NEWLINE
 
 assign -> POINTER '=' expr
 assign -> POINTER '[' ']' '=' expr
@@ -63,12 +65,15 @@ foreachst -> 'foreach' IDENT 'in' expr 'default' expr suite
 
 whilest -> 'while' expr suite
 dowhilest -> 'do' suite 'while' expr
+dowhilest -> 'do' suite seps 'while' expr
 
 tryst -> 'try' suite except_opt finally_opt
 except_opt ->
 except_opt -> 'except' suite
+except_opt -> seps 'except' suite
 finally_opt ->
 finally_opt -> 'finally' suite
+finally_opt -> seps 'finally' suite
 
 defst -> 'def' IDENT '(' params ')' defopts suite failopt
 params ->
@@ -79,6 +84,7 @@ defopts ->
 defopts -> 'context' '=' IDENT
 failopt ->
 failopt -> 'on_failure' suite
+failopt -> seps 'on_failure' suite
 
 returnst -> 'return'
 returnst -> 'return' expr
@@ -154,6 +160,7 @@ call -> IDENT '(' args ')'
 call -> 'raw' '(' expr ')'
 args ->
 args -> arg_list
+args -> arg_list ','
 arg_list -> arg
 arg_list -> arg_list ',' arg
 arg -> expr
@@ -162,14 +169,16 @@ arg -> IDENT ':' expr
 listx -> '[' elems ']'
 elems ->
 elems -> expr_list
+elems -> expr_list ','
 expr_list -> expr
 expr_list -> expr_list ',' expr
 
 dictx -> '{' pairs '}'
-pairs ->
-pairs -> pair_list
+pairs -> nls
+pairs -> nls pair_list nls
+pairs -> nls pair_list ',' nls
 pair_list -> pair
-pair_list -> pair_list ',' pair
+pair_list -> pair_list ',' nls pair
 pair -> STRING ':' expr
 pair -> IDENT ':' expr
 

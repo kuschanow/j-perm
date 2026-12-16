@@ -255,6 +255,16 @@ async def str_slice_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> A
     return string[start:end]
 
 
+def make_concat_handler(max_result_length: int = 10_000_000) -> AsyncSpecialFn:
+    async def concat_handler(node, ctx):
+        parts = await ctx.engine.process_value_async(node["$concat"], ctx, _unescape=False)
+        return _c._concat_compute(parts, max_result_length)
+    return concat_handler
+
+
+concat_handler = make_concat_handler()
+
+
 async def str_upper_handler(node, ctx):
     string = await ctx.engine.process_value_async(node["$str_upper"], ctx)
     if not isinstance(string, str):

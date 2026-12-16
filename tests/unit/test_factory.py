@@ -1,7 +1,7 @@
 """Tests for build_default_engine factory."""
 
 import pytest
-from j_perm import build_default_engine, ref_handler, eval_handler
+from j_perm import Limits, build_default_engine, ref_handler, eval_handler
 
 
 class TestBuildDefaultEngine:
@@ -81,7 +81,7 @@ class TestBuildDefaultEngine:
         def custom_special(node, ctx):
             return "custom"
 
-        engine = build_default_engine(specials={"$custom": custom_special})
+        engine = build_default_engine(constructs={"$custom": custom_special})
 
         result = engine.apply(
             {"/result": {"$custom": "ignored"}},
@@ -104,17 +104,17 @@ class TestBuildDefaultEngine:
         # Single expression returns native type
         assert result == {"result": 42}
 
-    def test_jmespath_functions_work(self):
-        """Built-in JMESPath functions available."""
+    def test_expression_templates_work(self):
+        """``${= …}`` expressions evaluate, with an optional cast."""
         engine = build_default_engine()
 
         result = engine.apply(
-            {"/result": "${int:${?subtract(`100`, `30`)}}"},
+            {"/result": "${int:= \"1\" + \"00\"}", "/neg": "${= 100 - 30}"},
             source={},
             dest={},
         )
 
-        assert result == {"result": 70}
+        assert result == {"result": 100, "neg": 70}
 
     def test_shorthand_stages_registered(self):
         """Shorthand expansion works."""
@@ -135,7 +135,7 @@ class TestBuildDefaultEngine:
 
     def test_value_max_depth_parameter(self):
         """Can set custom value_max_depth."""
-        engine = build_default_engine(value_max_depth=5)
+        engine = build_default_engine(limits=Limits(value_max_depth=5))
 
         # Engine should work normally
         result = engine.apply(

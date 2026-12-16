@@ -11,7 +11,7 @@ handlers/        – ActionHandler + co-located ActionMatcher impls, by logical 
                      container  – recursive list/dict descent
                      identity   – scalar pass-through
 resolvers/       – ValueResolver impls (JSON Pointer, …)
-factory.py       – ``build_default_engine``
+builder.py       – ``EngineBuilder``, ``Limits``, plugins, ``build_default_engine``
 """
 
 # -- core ----------------------------------------------------------
@@ -42,7 +42,15 @@ from .core import (
     UnescapeRule
 )
 # -- factory -------------------------------------------------------
-from .factory import build_default_engine, build_default_async_engine
+from .builder import (
+    EngineBuilder,
+    Limits,
+    BuildContext,
+    Plugin,
+    CorePlugin,
+    build_default_engine,
+    build_default_async_engine,
+)
 # -- handlers (grouped by logical system) --------------------------
 from .handlers import (
     # template
@@ -367,7 +375,12 @@ __all__ = [
     "PointerResolver",
     # processors
     "PointerProcessor",
-    # factory
+    # builder
+    "EngineBuilder",
+    "Limits",
+    "BuildContext",
+    "Plugin",
+    "CorePlugin",
     "build_default_engine",
     "build_default_async_engine",
     # casters

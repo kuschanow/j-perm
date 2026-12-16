@@ -267,3 +267,17 @@ def test_no_langforge_at_runtime():
     import sys
     import j_perm_sql.text  # noqa: F401
     assert "langforge" not in sys.modules
+
+
+def test_keywords_are_case_insensitive():
+    lower = parse_sql("select id from t where a >= 1 order by id desc")
+    assert parse_sql("SELECT id FROM t WHERE a >= 1 ORDER BY id DESC") == lower
+    assert parse_sql("Select id From t Where a >= 1 Order By id Desc") == lower
+
+
+def test_syntax_error_is_located():
+    from j_perm.text import TextSyntaxError
+    with pytest.raises(TextSyntaxError) as ei:
+        parse_sql("select id\nfrm t")
+    assert "unexpected 'frm'" in str(ei.value)
+    assert (ei.value.lineno, ei.value.offset) == (2, 1)

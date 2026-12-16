@@ -1217,6 +1217,51 @@ def str_slice_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
     return string[start:end]
 
 
+def _concat_compute(parts: Any, max_result_length: int) -> str:
+    from .template import render_template_value
+    if not isinstance(parts, (list, tuple)):
+        raise ValueError(f"$concat requires a list, got {type(parts).__name__}")
+    out = "".join(p if isinstance(p, str) else render_template_value(p) for p in parts)
+    if len(out) > max_result_length:
+        raise ValueError(
+            f"$concat would create string of length {len(out)}, "
+            f"exceeding limit of {max_result_length}"
+        )
+    return out
+
+
+def make_concat_handler(
+        max_result_length: int = 10_000_000,
+) -> Callable[[Mapping[str, Any], ExecutionContext], Any]:
+    """Factory for the ``$concat`` handler.
+
+    Schema::
+
+        {"$concat": [<part>, <part>, ...]}
+
+    Every part is evaluated; strings are used as-is, other values are rendered
+    exactly as ``${…}`` renders them inside a string (JSON for lists/dicts).
+    This is what a mixed string such as ``"Total: ${= $(/a) + 1} EUR"``
+    compiles to.
+
+    Examples::
+
+        {"$concat": ["id-", 42]}                → "id-42"
+        {"$concat": ["tags=", ["a", "b"]]}      → 'tags=["a", "b"]'
+    """
+
+    def concat_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
+        # no unescape here: ``$${`` in literal parts must stay escaped until the
+        # outermost process_value, or the joined string would be re-templated.
+        parts = ctx.engine.process_value(node["$concat"], ctx, _unescape=False)
+        return _concat_compute(parts, max_result_length)
+
+    return concat_handler
+
+
+concat_handler = make_concat_handler()
+
+
 def str_upper_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
     """``$str_upper`` construct: convert string to uppercase.
 

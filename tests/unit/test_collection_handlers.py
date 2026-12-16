@@ -8,7 +8,7 @@ async + text DSL + error branches) and the ``named`` option on ``$regex_groups``
 
 import pytest
 
-from j_perm import build_default_engine, build_default_async_engine
+from j_perm import Limits, build_default_engine, build_default_async_engine
 from j_perm.text import parse_text
 from j_perm.handlers import constructs as _c
 
@@ -251,7 +251,7 @@ class TestCollectionErrors:
             ev({"$map": {"in": 5, "expr": 1}})
 
     def test_map_size_cap(self):
-        engine = build_default_engine(map_filter_max_items=1)
+        engine = build_default_engine(limits=Limits(map_filter_max_items=1))
         with pytest.raises(ValueError):
             engine.apply({"/r": {"$map": {"in": [1, 2], "expr": 0}}}, source={}, dest={})
 
@@ -368,7 +368,7 @@ class TestCollectionAsync:
             await aev({"$filter": "oops"})
 
     async def test_map_size_cap(self):
-        engine = build_default_async_engine(map_filter_max_items=1)
+        engine = build_default_async_engine(limits=Limits(map_filter_max_items=1))
         with pytest.raises(ValueError):
             await engine.apply_async({"/r": {"$map": {"in": [1, 2], "expr": 0}}}, source={}, dest={})
 

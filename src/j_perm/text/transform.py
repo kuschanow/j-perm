@@ -256,6 +256,8 @@ def _call(ch):
         if "flags" in nm:
             d["flags"] = nm["flags"]
         return {"$regex_replace": d}
+    if name == "concat":
+        return {"$concat": pos}
     if name in _VAL1:
         return {_VAL1[name]: pos[0]}
     if name in ("sort", "unique", "min", "max"):
@@ -311,10 +313,10 @@ def _list(ch):
 
 
 def _dict(ch):
-    pairs = kids(ch[1])  # pairs node children
-    if not pairs:        # '{' <empty> '}'
+    # pairs -> nls | nls pair_list nls | nls pair_list ',' nls
+    plist = next((c for c in kids(ch[1]) if is_nt(c) and nt_name(c) == "pair_list"), None)
+    if plist is None:    # '{' <empty> '}'
         return {}
-    plist = pairs[0]  # pair_list
     out = {}
     for p in _flatten_list(plist, "pair_list", "pair"):
         pch = kids(p)
@@ -356,17 +358,8 @@ def _collect_stmts(node):
 
 
 def xsuite(node):
-    """suite -> list of op-dicts."""
-    ch = kids(node)
-    if _is_term(ch[0], ":") and len(ch) == 2:    # ':' stmt
-        return xstmt(ch[1])
-    if _is_term(ch[0], ":"):                       # ':' NEWLINE INDENT block DEDENT
-        for c in ch:
-            if is_nt(c) and nt_name(c) == "block":
-                return xblock(c)
-        return []  # pragma: no cover
-    # '{' block '}'
-    return xblock(ch[1])
+    """suite -> '{' block '}'  =>  list of op-dicts."""
+    return xblock(kids(node)[1])
 
 
 def xstmt(node):
@@ -474,8 +467,8 @@ def _while(ch):
 
 
 def _dowhile(ch):
-    # 'do' suite 'while' expr
-    return {"op": "while", "cond": xv(ch[3]), "do": xsuite(ch[1]), "do_while": True}
+    # 'do' suite [seps] 'while' expr
+    return {"op": "while", "cond": xv(ch[-1]), "do": xsuite(ch[1]), "do_while": True}
 
 
 def _try(ch):
@@ -483,9 +476,9 @@ def _try(ch):
     exc = ch[2]
     fin = ch[3]
     if kids(exc):
-        d["except"] = xsuite(kids(exc)[1])
+        d["except"] = xsuite(kids(exc)[-1])     # [seps] 'except' suite
     if kids(fin):
-        d["finally"] = xsuite(kids(fin)[1])
+        d["finally"] = xsuite(kids(fin)[-1])    # [seps] 'finally' suite
     return d
 
 
@@ -500,7 +493,7 @@ def _def(ch):
     d["body"] = xsuite(ch[6])
     failopt = ch[7]
     if kids(failopt):
-        d["on_failure"] = xsuite(kids(failopt)[1])
+        d["on_failure"] = xsuite(kids(failopt)[-1])  # [seps] 'on_failure' suite
     return d
 
 
@@ -574,3 +567,8 @@ def transform(tree):
     """program -> list of op-dicts."""
     block = kids(tree)[0]
     return xblock(block)
+
+
+def transform_expr(tree):
+    """program -> EXPR_MODE nls expr nls  =>  a single j-perm value."""
+    return xv(kids(tree)[2])

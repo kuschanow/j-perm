@@ -4,8 +4,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterator
 
-_RE_root_r0 = re.compile('\\n(?P<ws>[ \\t]*)')
-_RE_root_r1 = re.compile('[ \\t]+')
+_RE_root_r0 = re.compile('\\r?\\n')
+_RE_root_r1 = re.compile('[ \\t\\r]+')
 _RE_root_r2 = re.compile('#[^\\n]*')
 _RE_root_r3 = re.compile('"(?:[^"\\\\]|\\\\.)*"')
 _RE_root_r4 = re.compile('\\$\\(')
@@ -46,7 +46,7 @@ _RE_root_r38 = re.compile('\\?')
 
 _DYN_TEMPLATES = {}
 _STATE_FUNCS = {'root': '_lex_root'}
-_EOF_CONFIGS = {'root': {'emit': ['NEWLINE'], 'error': None}}
+_EOF_CONFIGS = {}
 
 _INTERP_RE = re.compile(r'\$\{meta\.([A-Za-z_][A-Za-z0-9_]*)(?:\|([a-z]+))?\}')
 
@@ -129,31 +129,9 @@ def _lex_root(text, pos, stack, frame):
     m = _RE_root_r0.match(text, pos)
     if m is not None:
         _result = []
-        _toks = [_Token('INIT', m.group(), _pos(text, pos))]
-        if not ((not bool(frame.meta.get('paren_depth'))) and (not frame.meta.get('indent_stack'))):
-            _toks = []
-        if _toks:
-            frame.meta['indent_stack'] = (list(frame.meta.get('indent_stack')) if frame.meta.get('indent_stack') is not None else []) + [0]
-        _toks = []
-        _result.extend(_toks)
         _toks = [_Token('NEWLINE', m.group(), _pos(text, pos))]
         if not (not bool(frame.meta.get('paren_depth'))):
             _toks = []
-        _result.extend(_toks)
-        _toks = [_Token('DEDENT', m.group(), _pos(text, pos))]
-        if not (not bool(frame.meta.get('paren_depth'))):
-            _toks = []
-        _rep_toks = []
-        while (bool(frame.meta.get('indent_stack')) and frame.meta.get('indent_stack')[-1] > len(m.group('ws'))):
-            _rep_toks.extend(list(_toks))
-            frame.meta['indent_stack'] = (lambda _l: (_l.pop(), _l)[1])(list(frame.meta.get('indent_stack')))
-        _toks = _rep_toks
-        _result.extend(_toks)
-        _toks = [_Token('INDENT', m.group(), _pos(text, pos))]
-        if not ((not bool(frame.meta.get('paren_depth'))) and ((bool(frame.meta.get('indent_stack')) and frame.meta.get('indent_stack')[-1] < len(m.group('ws'))))):
-            _toks = []
-        if _toks:
-            frame.meta['indent_stack'] = (list(frame.meta.get('indent_stack')) if frame.meta.get('indent_stack') is not None else []) + [len(m.group('ws'))]
         _result.extend(_toks)
         return _result, m.end()
     m = _RE_root_r1.match(text, pos)

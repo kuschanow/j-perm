@@ -1,7 +1,7 @@
 """Text-syntax stages for ``sql{ … }`` / ``sql_write{ … }`` blocks.
 
 Each is an ordinary :class:`~j_perm.core.StageProcessor` registered (by
-``install_sql`` / ``install_sql_write``) on the engine's existing
+``SqlPlugin`` / ``SqlWritePlugin``) on the engine's existing
 ``main_pipeline.stages`` — no new engine API.  It runs at a higher priority than
 the core text stage, claims string steps shaped like ``[/dest =] <tag>{ … }``,
 parses the inner SQL with this plugin's own standalone parser, and emits an
@@ -26,10 +26,27 @@ def _header_re(tag: str) -> "re.Pattern[str]":
     return re.compile(r"^\s*(?:(" + _POINTER + r")\s*=\s*)?" + tag + r"\s*\{")
 
 
+_KEYWORDS = frozenset({
+    "select", "from", "where", "and", "or", "not", "in", "as",
+    "order", "by", "asc", "desc", "limit", "offset", "group",
+    "having", "join", "on", "inner", "left", "right", "full",
+    "cross", "insert", "into", "values", "update", "set",
+    "delete", "null", "true", "false", "all", "distinct",
+})
+
+
 def parse_sql(text: str) -> Any:
-    """Parse inner SQL text into a j_perm_sql query construct (op-dict)."""
-    tokens = [t for t in _lexer.Lexer().tokenize(text) if t.type != "EOF"]
-    return _t.transform(_parser.parse(tokens))
+    """Parse inner SQL text into a j_perm_sql query construct (op-dict).
+
+    Keywords are case-insensitive (``SELECT`` == ``select``); a syntax error
+    raises :class:`j_perm.text.TextSyntaxError` with line/column.
+    """
+    from j_perm.text import parse_tokens, tokenize
+    tokens = tokenize(_lexer, text)
+    for t in tokens:
+        if t.type == "IDENT" and t.value.lower() in _KEYWORDS:
+            t.type, t.value = "KW", t.value.lower()
+    return _t.transform(parse_tokens(_parser, tokens, text))
 
 
 def _extract(s: str, header: "re.Pattern[str]", tag: str):
@@ -90,16 +107,3 @@ class SqlBlockStage(StageProcessor):
             else:
                 out.append(s)
         return out
-
-
-def register_sql_text_stage(engine, *, tag: str, op: str, read_only: bool,
-                            priority: int = 1500) -> None:
-    """Register a SQL block stage on *engine*'s main pipeline (existing registry)."""
-    from j_perm.core import StageNode
-
-    engine.main_pipeline.stages.register(StageNode(
-        name=f"{tag}_text",
-        priority=priority,
-        matcher=SqlBlockMatcher(_header_re(tag)),
-        processor=SqlBlockStage(tag, op, read_only=read_only),
-    ))

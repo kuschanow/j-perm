@@ -1,7 +1,7 @@
 """Tests for string and regex handlers."""
 
 import pytest
-from j_perm import build_default_engine
+from j_perm import Limits, build_default_engine
 
 
 class TestStringOperations:
@@ -713,7 +713,7 @@ class TestRegexValidationErrors:
     def test_regex_match_disallowed_flags_raises(self):
         """$regex_match raises when flags contain disallowed bits (lines 1223-1224)."""
         import re as re_mod
-        engine = build_default_engine(regex_allowed_flags=re_mod.IGNORECASE)
+        engine = build_default_engine(limits=Limits(regex_allowed_flags=re_mod.IGNORECASE))
 
         with pytest.raises(ValueError, match="disallowed flags"):
             engine.apply(
@@ -736,7 +736,7 @@ class TestRegexValidationErrors:
     def test_regex_search_disallowed_flags_raises(self):
         """$regex_search raises when flags disallowed (lines 1276, 1284-1285)."""
         import re as re_mod
-        engine = build_default_engine(regex_allowed_flags=re_mod.IGNORECASE)
+        engine = build_default_engine(limits=Limits(regex_allowed_flags=re_mod.IGNORECASE))
 
         with pytest.raises(ValueError, match="disallowed flags"):
             engine.apply(
@@ -759,7 +759,7 @@ class TestRegexValidationErrors:
     def test_regex_findall_disallowed_flags_raises(self):
         """$regex_findall raises when flags disallowed (lines 1336, 1343-1344)."""
         import re as re_mod
-        engine = build_default_engine(regex_allowed_flags=re_mod.IGNORECASE)
+        engine = build_default_engine(limits=Limits(regex_allowed_flags=re_mod.IGNORECASE))
 
         with pytest.raises(ValueError, match="disallowed flags"):
             engine.apply(
@@ -782,7 +782,7 @@ class TestRegexValidationErrors:
     def test_regex_replace_disallowed_flags_raises(self):
         """$regex_replace raises when flags disallowed (lines 1400, 1407-1408)."""
         import re as re_mod
-        engine = build_default_engine(regex_allowed_flags=re_mod.IGNORECASE)
+        engine = build_default_engine(limits=Limits(regex_allowed_flags=re_mod.IGNORECASE))
 
         with pytest.raises(ValueError, match="disallowed flags"):
             engine.apply(
@@ -805,7 +805,7 @@ class TestRegexValidationErrors:
     def test_regex_groups_disallowed_flags_raises(self):
         """$regex_groups raises when flags disallowed (lines 1461, 1469-1470)."""
         import re as re_mod
-        engine = build_default_engine(regex_allowed_flags=re_mod.IGNORECASE)
+        engine = build_default_engine(limits=Limits(regex_allowed_flags=re_mod.IGNORECASE))
 
         with pytest.raises(ValueError, match="disallowed flags"):
             engine.apply(
@@ -821,7 +821,7 @@ class TestRegexTimeoutAndAllowAllFlags:
     def test_regex_match_allow_all_flags(self):
         """make_regex_match_handler with allowed_flags=-1 allows all flags (line 1184)."""
         import re as re_mod
-        engine = build_default_engine(regex_allowed_flags=-1)
+        engine = build_default_engine(limits=Limits(regex_allowed_flags=-1))
 
         result = engine.apply(
             {"/r": {"$regex_match": {"pattern": r"hello", "string": "HELLO", "flags": re_mod.IGNORECASE}}},
@@ -832,7 +832,7 @@ class TestRegexTimeoutAndAllowAllFlags:
 
     def test_regex_match_timeout(self):
         """$regex_match raises TimeoutError on catastrophic backtracking (lines 1223-1224)."""
-        engine = build_default_engine(regex_timeout=0.0001)
+        engine = build_default_engine(limits=Limits(regex_timeout=0.0001))
 
         with pytest.raises(TimeoutError):
             engine.apply(
@@ -844,7 +844,7 @@ class TestRegexTimeoutAndAllowAllFlags:
     def test_regex_search_allow_all_flags(self):
         """make_regex_search_handler with allowed_flags=-1 allows all flags (line 1247)."""
         import re as re_mod
-        engine = build_default_engine(regex_allowed_flags=-1)
+        engine = build_default_engine(limits=Limits(regex_allowed_flags=-1))
 
         result = engine.apply(
             {"/r": {"$regex_search": {"pattern": r"\d+", "string": "abc123", "flags": re_mod.UNICODE}}},
@@ -855,7 +855,7 @@ class TestRegexTimeoutAndAllowAllFlags:
 
     def test_regex_search_timeout(self):
         """$regex_search raises TimeoutError on catastrophic backtracking (lines 1284-1285)."""
-        engine = build_default_engine(regex_timeout=0.0001)
+        engine = build_default_engine(limits=Limits(regex_timeout=0.0001))
 
         with pytest.raises(TimeoutError):
             engine.apply(
@@ -867,7 +867,7 @@ class TestRegexTimeoutAndAllowAllFlags:
     def test_regex_findall_allow_all_flags(self):
         """make_regex_findall_handler with allowed_flags=-1 (line 1307)."""
         import re as re_mod
-        engine = build_default_engine(regex_allowed_flags=-1)
+        engine = build_default_engine(limits=Limits(regex_allowed_flags=-1))
 
         result = engine.apply(
             {"/r": {"$regex_findall": {"pattern": r"\d+", "string": "a1b2c3", "flags": re_mod.UNICODE}}},
@@ -878,7 +878,7 @@ class TestRegexTimeoutAndAllowAllFlags:
 
     def test_regex_findall_timeout(self):
         """$regex_findall raises TimeoutError (lines 1343-1344)."""
-        engine = build_default_engine(regex_timeout=0.0001)
+        engine = build_default_engine(limits=Limits(regex_timeout=0.0001))
 
         with pytest.raises(TimeoutError):
             engine.apply(
@@ -890,7 +890,7 @@ class TestRegexTimeoutAndAllowAllFlags:
     def test_regex_replace_allow_all_flags(self):
         """make_regex_replace_handler with allowed_flags=-1 (line 1366)."""
         import re as re_mod
-        engine = build_default_engine(regex_allowed_flags=-1)
+        engine = build_default_engine(limits=Limits(regex_allowed_flags=-1))
 
         result = engine.apply(
             {"/r": {"$regex_replace": {"pattern": r"\d+", "replacement": "X", "string": "a1b2c3", "flags": re_mod.UNICODE}}},
@@ -901,7 +901,7 @@ class TestRegexTimeoutAndAllowAllFlags:
 
     def test_regex_replace_timeout(self):
         """$regex_replace raises TimeoutError (lines 1407-1408)."""
-        engine = build_default_engine(regex_timeout=0.0001)
+        engine = build_default_engine(limits=Limits(regex_timeout=0.0001))
 
         with pytest.raises(TimeoutError):
             engine.apply(
@@ -913,7 +913,7 @@ class TestRegexTimeoutAndAllowAllFlags:
     def test_regex_groups_allow_all_flags(self):
         """make_regex_groups_handler with allowed_flags=-1 (line 1430)."""
         import re as re_mod
-        engine = build_default_engine(regex_allowed_flags=-1)
+        engine = build_default_engine(limits=Limits(regex_allowed_flags=-1))
 
         result = engine.apply(
             {"/r": {"$regex_groups": {"pattern": r"(\w+)@(\w+)", "string": "user@host", "flags": re_mod.UNICODE}}},
@@ -924,7 +924,7 @@ class TestRegexTimeoutAndAllowAllFlags:
 
     def test_regex_groups_timeout(self):
         """$regex_groups raises TimeoutError (lines 1469-1470)."""
-        engine = build_default_engine(regex_timeout=0.0001)
+        engine = build_default_engine(limits=Limits(regex_timeout=0.0001))
 
         with pytest.raises(TimeoutError):
             engine.apply(

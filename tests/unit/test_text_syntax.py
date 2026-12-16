@@ -58,17 +58,17 @@ def test_assert_equals():
 
 
 def test_if_only():
-    assert one('if $(/x): /a = 1') == {
+    assert one('if $(/x) { /a = 1 }') == {
         "op": "if", "cond": {"$ref": "/x"}, "then": [{"op": "set", "path": "/a", "value": 1}]}
 
 
 def test_if_else():
-    d = one('if $(/x): /a = 1\nelse: /a = 2')
+    d = one('if $(/x) { /a = 1 }\nelse { /a = 2 }')
     assert d["else"] == [{"op": "set", "path": "/a", "value": 2}]
 
 
 def test_if_elif_else():
-    src = 'if $(/x) == 1: /a = 1\nelif $(/x) == 2: /a = 2\nelse: /a = 3'
+    src = 'if $(/x) == 1 { /a = 1 } elif $(/x) == 2 { /a = 2 } else { /a = 3 }'
     d = one(src)
     assert d["cond"] == {"$eq": [{"$ref": "/x"}, 1]}
     inner = d["else"][0]
@@ -77,9 +77,9 @@ def test_if_elif_else():
     assert inner["else"] == [{"op": "set", "path": "/a", "value": 3}]
 
 
-def test_block_dedent_then_sibling():
-    """A nested block suite may dedent back and be followed by a sibling stmt."""
-    d = one('if $(/x):\n    if $(/y):\n        /a = 1\n    /b = 2')
+def test_nested_block_then_sibling():
+    """A nested block may be followed by a sibling stmt in the outer block."""
+    d = one('if $(/x) {\n    if $(/y) {\n        /a = 1\n    }\n    /b = 2\n}')
     assert d["op"] == "if"
     assert d["then"] == [
         {"op": "if", "cond": {"$ref": "/y"}, "then": [{"op": "set", "path": "/a", "value": 1}]},
@@ -88,10 +88,10 @@ def test_block_dedent_then_sibling():
 
 
 def test_if_else_block_form():
-    """elif/else on their own dedented lines (block form, no separator token)."""
-    src = ('if $(/x) == 1:\n    /a = 1\n'
-           'elif $(/x) == 2:\n    /a = 2\n'
-           'else:\n    /a = 3')
+    """elif/else on their own lines after a closing brace."""
+    src = ('if $(/x) == 1 {\n    /a = 1\n}\n'
+           'elif $(/x) == 2 {\n    /a = 2\n}\n'
+           'else {\n    /a = 3\n}')
     d = one(src)
     inner = d["else"][0]
     assert inner["op"] == "if"
@@ -99,77 +99,79 @@ def test_if_else_block_form():
     assert inner["else"] == [{"op": "set", "path": "/a", "value": 3}]
 
 
-def test_trailing_dedents_flushed_at_eof():
-    """A program ending while still indented parses (missing DEDENTs are added)."""
-    d = one('if $(/x):\n    /a = 1')
+def test_indentation_is_insignificant():
+    """Whitespace/indentation carries no meaning; only braces delimit blocks."""
+    d = one('if $(/x) {\n/a = 1\n        }')
     assert d == {"op": "if", "cond": {"$ref": "/x"},
                  "then": [{"op": "set", "path": "/a", "value": 1}]}
-    # two open levels at EOF
-    d2 = one('foreach it in /xs:\n    if $(&:/it):\n        /o[] = $(&:/it)')
+    # two nested levels, closing braces on one line
+    d2 = one('foreach it in /xs {\n    if $(&:/it) {\n        /o[] = $(&:/it) }}')
     assert d2["op"] == "foreach"
     assert d2["do"][0]["op"] == "if"
 
 
-def test_engine_nested_indentation():
-    """End-to-end: nested indented blocks execute correctly through the engine."""
+def test_engine_nested_blocks():
+    """End-to-end: nested brace blocks execute correctly through the engine."""
     eng = build_default_engine()
     prog = ('/out = []\n'
-            'foreach x in [1, 2, 3]:\n'
-            '    if $(&:/x) == 2:\n'
+            'foreach x in [1, 2, 3] {\n'
+            '    if $(&:/x) == 2 {\n'
             '        /hit = true\n'
-            '    /out[] = $(&:/x)')
+            '    }\n'
+            '    /out[] = $(&:/x)\n'
+            '}')
     assert eng.apply(prog, source={}, dest={}) == {"out": [1, 2, 3], "hit": True}
 
 
 def test_foreach_in_pointer():
-    d = one('foreach it in /xs:\n    /o[] = $(&:/it)')
+    d = one('foreach it in /xs {\n    /o[] = $(&:/it)\n}')
     assert d == {"op": "foreach", "as": "it", "in": "/xs",
                  "do": [{"op": "set", "path": "/o/-", "value": {"$ref": "&:/it"}}]}
 
 
 def test_foreach_in_value():
-    d = one('foreach it in [1, 2]:\n    /o[] = $(&:/it)')
+    d = one('foreach it in [1, 2] { /o[] = $(&:/it) }')
     assert d["in_value"] == [1, 2]
     assert "in" not in d
 
 
 def test_foreach_default():
-    d = one('foreach it in /xs default []:\n    /o[] = $(&:/it)')
+    d = one('foreach it in /xs default [] { /o[] = $(&:/it) }')
     assert d["in"] == "/xs"
     assert d["default"] == []
 
 
 def test_while():
-    d = one('while $(@:/n) < 3:\n    /n = $(@:/n) + 1')
+    d = one('while $(@:/n) < 3 { /n = $(@:/n) + 1 }')
     assert d["op"] == "while"
     assert d["cond"] == {"$lt": [{"$ref": "@:/n"}, 3]}
 
 
 def test_do_while():
-    d = one('do:\n    /n = 1\nwhile $(@:/n) < 3')
+    d = one('do {\n    /n = 1\n}\nwhile $(@:/n) < 3')
     assert d["op"] == "while" and d["do_while"] is True
 
 
 def test_try_except_finally():
-    d = one('try:\n    /a = 1\nexcept:\n    /b = 2\nfinally:\n    /c = 3')
+    d = one('try {\n    /a = 1\n}\nexcept {\n    /b = 2\n} finally { /c = 3 }')
     assert d["do"] == [{"op": "set", "path": "/a", "value": 1}]
     assert d["except"] == [{"op": "set", "path": "/b", "value": 2}]
     assert d["finally"] == [{"op": "set", "path": "/c", "value": 3}]
 
 
 def test_try_only():
-    d = one('try:\n    /a = 1')
+    d = one('try { /a = 1 }')
     assert "except" not in d and "finally" not in d
 
 
 def test_def_basic():
-    d = one('def f():\n    /a = 1')
+    d = one('def f() { /a = 1 }')
     assert d == {"$def": "f", "params": [], "body": [{"op": "set", "path": "/a", "value": 1}]}
 
 
 def test_def_params_context_failure():
-    src = ('def f(x, y) context=new:\n    /a = $(&:/x)\n'
-           'on_failure:\n    /err = true')
+    src = ('def f(x, y) context=new {\n    /a = $(&:/x)\n}\n'
+           'on_failure {\n    /err = true\n}')
     d = one(src)
     assert d["params"] == ["x", "y"]
     assert d["context"] == "new"
@@ -206,12 +208,12 @@ def test_exec_from_merge():
 
 
 def test_exec_suite():
-    d = one('exec:\n    /a = 1')
+    d = one('exec { /a = 1 }')
     assert d == {"op": "exec", "actions": [{"op": "set", "path": "/a", "value": 1}]}
 
 
 def test_op_generic_with_block():
-    d = one('op "custom"(x: 1):\n    /a = 2')
+    d = one('op "custom"(x: 1) { /a = 2 }')
     assert d == {"op": "custom", "x": 1, "do": [{"op": "set", "path": "/a", "value": 2}]}
 
 
@@ -472,7 +474,7 @@ def test_engine_mixed_list():
 
 def test_engine_block_and_func():
     eng = build_default_engine()
-    prog = ('def greet(name):\n    /msg = "Hi ${&:/name}"\n    return $(@:/msg)\n'
+    prog = ('def greet(name) {\n    /msg = "Hi ${&:/name}"\n    return $(@:/msg)\n}\n'
             '/r = greet("Bob")')
     assert eng.apply(prog, source={}, dest={}) == {"r": "Hi Bob"}
 
@@ -511,3 +513,54 @@ def test_no_langforge_import_at_runtime():
     # importing the text package must not pull in langforge
     import j_perm.text  # noqa: F401
     assert "langforge" not in sys.modules
+
+
+# ---- 2.0: brace-only blocks, one-liners, multi-line literals, errors --------
+
+def test_one_liner_with_semicolons():
+    out = steps('/a = 1; if $(@:/a) == 1 { /b = 2; /c = 3 } else { /b = 0 }; /d = 4')
+    assert [s.get("op") for s in out] == ["set", "if", "set"]
+    assert out[1]["then"] == [{"op": "set", "path": "/b", "value": 2},
+                              {"op": "set", "path": "/c", "value": 3}]
+
+
+def test_multiline_dict_and_trailing_commas():
+    d = one('/cfg = {\n  name: "x",\n  tags: [1, 2,],\n}')
+    assert d["value"] == {"name": "x", "tags": [1, 2]}
+    assert one('/e = {\n}')["value"] == {}
+    assert one('/f = {a: 1}')["value"] == {"a": 1}
+    assert one("/g = max([1, 2], reverse: true,)")["value"] == one("/g = max([1, 2], reverse: true)")["value"]
+
+
+def test_crlf_line_endings():
+    assert steps('/a = 1\r\n/b = 2\r\n') == [
+        {"op": "set", "path": "/a", "value": 1},
+        {"op": "set", "path": "/b", "value": 2}]
+
+
+def test_parse_expr_and_cache_returns_copies():
+    from j_perm.text import parse_expr
+    v = parse_expr("$(/price) * 2")
+    assert v == {"$mul": [{"$ref": "/price"}, 2]}
+    v["$mul"].append(3)
+    assert parse_expr("$(/price) * 2") == {"$mul": [{"$ref": "/price"}, 2]}
+    assert parse_expr("\n  1 + 1\n") == {"$add": [1, 1]}
+
+
+@pytest.mark.parametrize("src, fragment, line, col", [
+    ("/a = ", "unexpected end of input; expected an expression", 1, 6),
+    ("/a = 1 +* 2", "unexpected '*'; expected an expression", 1, 9),
+    ("/a = 1\n/b = @", "unexpected character '@'", 2, 6),
+    ("foreach x /items { }", "unexpected '/items'; expected 'in'", 1, 11),
+    ("if $(/x):\n    /a = 1", "blocks use braces", 1, 9),
+    ("if $(/x) { /a = 1", "unexpected end of input; expected a statement", 1, 18),
+    ("/a = 1 }", "unexpected '}'", 1, 8),
+    ("/a =\n/b = 1", "unexpected end of line", 1, 5),
+])
+def test_syntax_errors_are_located(src, fragment, line, col):
+    from j_perm.text import TextSyntaxError
+    with pytest.raises(TextSyntaxError) as ei:
+        parse_text(src)
+    assert fragment in str(ei.value)
+    assert (ei.value.lineno, ei.value.offset) == (line, col)
+    assert isinstance(ei.value, SyntaxError)

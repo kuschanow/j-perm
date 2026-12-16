@@ -9,7 +9,7 @@ import asyncio
 
 import pytest
 
-from j_perm import build_default_async_engine, build_default_engine
+from j_perm import Limits, build_default_async_engine, build_default_engine
 from j_perm.handlers.function import JPermError
 
 
@@ -248,7 +248,7 @@ class TestAsyncForeach:
                 {"op": "set", "path": "/x", "value": {"$div": [1, 0]}}]}, dest={"keep": 1})
 
     async def test_size_limit(self):
-        aeng = build_default_async_engine(max_foreach_items=2)
+        aeng = build_default_async_engine(limits=Limits(max_foreach_items=2))
         with pytest.raises(ValueError):
             await run(aeng, {"op": "foreach", "in_value": [1, 2, 3], "do": []})
 
@@ -329,7 +329,7 @@ class TestAsyncControl:
         assert r == {"k": 1}
         with pytest.raises(ValueError):
             await run(aeng, {"op": "while", "do": [{"op": "set", "path": "/x", "value": 1}]})
-        aeng2 = build_default_async_engine(max_loop_iterations=2)
+        aeng2 = build_default_async_engine(limits=Limits(max_loop_iterations=2))
         with pytest.raises(RuntimeError):
             await run(aeng2, {"op": "while", "cond": True, "do": [
                 {"op": "set", "path": "/n", "value": 1}]})
@@ -465,7 +465,7 @@ class TestAsyncFunctions:
             await run(aeng, {"op": "set", "path": "/x", "value": {"$func": "nope"}})
 
     async def test_recursion_limit(self):
-        aeng = build_default_async_engine(max_function_recursion_depth=5)
+        aeng = build_default_async_engine(limits=Limits(max_function_recursion_depth=5))
         spec = [
             {"$def": "loop", "body": [{"$func": "loop"}]},
             {"$func": "loop"},
@@ -562,7 +562,7 @@ class TestAsyncConstructs:
                 await self._val(aeng, {op: "notalist"})
 
     async def test_arithmetic_limits(self):
-        aeng = build_default_async_engine(add_max_number_result=10)
+        aeng = build_default_async_engine(limits=Limits(add_max_number_result=10))
         with pytest.raises(ValueError):
             await self._val(aeng, {"$add": [9, 9]})
 
@@ -646,7 +646,7 @@ class TestAsyncConstructs:
 class TestBuilders:
     async def test_custom_specials_path(self):
         # Passing specials=... skips _default_specials in both builders.
-        eng = build_default_async_engine(specials={})
+        eng = build_default_async_engine(constructs={})
         assert await run(eng, {"op": "set", "path": "/x", "value": 1}) == {"x": 1}
 
     async def test_custom_casters(self):

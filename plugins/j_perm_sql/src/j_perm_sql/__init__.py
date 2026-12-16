@@ -9,11 +9,10 @@ pipeline — they only mean anything inside ``op: sql``.
 
 Quick start::
 
-    from j_perm import build_default_engine
-    from j_perm_sql import install_sql
+    from j_perm import EngineBuilder
+    from j_perm_sql import SqlPlugin
 
-    engine = build_default_engine()
-    install_sql(engine, my_orm_raw_execute, paramstyle="qmark")
+    engine = EngineBuilder().use(SqlPlugin(my_orm_raw_execute, paramstyle="qmark")).build()
 
     engine.apply(
         {"op": "sql", "to": "/rows", "query": {"$select": {
@@ -28,7 +27,7 @@ from .constructs import build_sql_specials
 from .constructs_write import build_sql_write_specials
 from .dialect import PLACEHOLDER, RenderOptions
 from .handler import AsyncSqlHandler, SqlHandler, SqlRenderer
-from .install import install_sql, install_sql_write
+from .install import SqlPlugin, SqlWritePlugin, install_sql, install_sql_write
 from .pipeline import (
     SQL_PIPELINE_NAME,
     SQL_WRITE_PIPELINE_NAME,
@@ -38,6 +37,8 @@ from .pipeline import (
 from .render import fragment, is_fragment, is_query, render
 
 __all__ = [
+    "SqlPlugin",
+    "SqlWritePlugin",
     "install_sql",
     "install_sql_write",
     "RenderOptions",
