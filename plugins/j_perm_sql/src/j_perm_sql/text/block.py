@@ -3,10 +3,19 @@
 Each is an ordinary :class:`~j_perm.core.StageProcessor` registered (by
 ``SqlPlugin`` / ``SqlWritePlugin``) on the engine's existing
 ``main_pipeline.stages`` — no new engine API.  It runs at a higher priority than
-the core text stage, claims string steps shaped like ``[/dest =] <tag>{ … }``,
-parses the inner SQL with this plugin's own standalone parser, and emits an
-``{op: "sql"|"sql_write", query: …, to?: …}`` op-dict.  Non-matching steps pass
-through untouched, so SQL, core text and raw JSON mix freely in one list.
+the core text stage and finds ``[/dest =] <tag>{ … }`` blocks wherever a
+statement may start in a string step: at the start, after ``;``, a newline,
+``{`` or ``}`` (outside string literals and comments).  The inner SQL is parsed
+with this plugin's own standalone parser into an
+``{op: "sql"|"sql_write", query: …, to?: …}`` op-dict.
+
+* A string that is exactly one block becomes that op-dict.
+* Otherwise each block is replaced, in place, by the op-dict written as a JSON
+  statement, and the core text stage parses the rest — so a block can sit next
+  to other statements, on one line with ``;`` or inside ``foreach`` / ``if``
+  bodies.
+
+Non-matching steps pass through untouched.
 """
 from __future__ import annotations
 
@@ -24,7 +33,7 @@ _POINTER = r"(?:(?:[A-Za-z_][A-Za-z0-9_]*|[@&!_]):)?/[^\s=\[]*(?:\[\])?"
 
 
 def _header_re(tag: str) -> "re.Pattern[str]":
-    return re.compile(r"^\s*(?:(" + _POINTER + r")\s*=\s*)?" + tag + r"\s*\{")
+    return re.compile(r"(?:(" + _POINTER + r")\s*=\s*)?" + tag + r"\s*\{")
 
 
 _KEYWORDS = frozenset({
@@ -50,38 +59,89 @@ def parse_sql(text: str) -> Any:
     return _t.transform(parse_tokens(_parser, tokens, text))
 
 
-def _extract(s: str, header: "re.Pattern[str]", tag: str):
-    """Return ``(dest_or_None, inner_sql)`` for a ``[/dest =] tag{ … }`` string."""
-    m = header.match(s)
-    open_idx = s.index("{", m.start())
+def _block_end(s: str, open_idx: int, tag: str) -> int:
+    """Index of the ``}`` closing the block opened at *open_idx* (SQL quotes skipped)."""
     depth = 0
-    for i in range(open_idx, len(s)):
-        if s[i] == "{":
+    i = open_idx
+    while i < len(s):
+        c = s[i]
+        if c in "'\"":                       # SQL string: skip to its closing quote
+            i += 1
+            while i < len(s) and s[i] != c:
+                i += 2 if s[i] == "\\" else 1
+        elif c == "{":
             depth += 1
-        elif s[i] == "}":
+        elif c == "}":
             depth -= 1
             if depth == 0:
-                rest = s[i + 1:].strip()
-                if rest:
-                    raise ValueError(
-                        f"unexpected text after {tag}{{...}} block: {rest!r}; "
-                        f"put separate statements in separate list elements"
-                    )
+                return i
+        i += 1
+    raise ValueError(f"unbalanced braces in {tag}{{ … }} block")
+
+
+def _find_blocks(s: str, header: "re.Pattern[str]", tag: str):
+    """Yield ``(start, end, dest_or_None, inner_sql)`` for every block in *s*.
+
+    A block counts only where a statement may start; text in ``"…"`` strings
+    and ``# …`` comments is skipped.
+    """
+    i, n, at_start = 0, len(s), True
+    while i < n:
+        c = s[i]
+        if c in " \t\r":
+            i += 1
+            continue
+        if at_start:
+            m = header.match(s, i)
+            if m is not None:
+                open_idx = m.end() - 1
+                end = _block_end(s, open_idx, tag) + 1
                 dest = m.group(1)
                 if dest is not None and dest.endswith("[]"):   # /rows[] = … appends
                     dest = dest[:-2].rstrip("/") + "/-"
-                return dest, s[open_idx + 1:i]
-    raise ValueError(f"unbalanced braces in {tag}{{ … }} block")
+                yield i, end, dest, s[open_idx + 1:end - 1]
+                i, at_start = end, False
+                continue
+        if c == '"':
+            i += 1
+            while i < n and s[i] != '"':
+                i += 2 if s[i] == "\\" else 1
+            i += 1
+            at_start = False
+        elif c == "#":
+            nl = s.find("\n", i)
+            i = n if nl == -1 else nl
+        else:
+            at_start = c in ";\n{}"
+            i += 1
+
+
+def _text_literal(value: Any) -> str:
+    """*value* (JSON data) as a literal of the core text syntax."""
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{_text_literal(k)}: {_text_literal(v)}"
+                               for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(_text_literal(v) for v in value) + "]"
+    if isinstance(value, str):
+        return '"' + (value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+                      .replace("\r", "\\r").replace("\t", "\\t")) + '"'
+    if value is None or isinstance(value, bool):
+        return {None: "null", True: "true", False: "false"}[value]
+    return repr(value)                          # int / float from the SQL lexer
 
 
 class SqlBlockMatcher(StageMatcher):
     context_aware = False
 
-    def __init__(self, header: "re.Pattern[str]") -> None:
+    def __init__(self, header: "re.Pattern[str]", tag: str) -> None:
         self._header = header
+        self._tag = tag
 
     def matches(self, steps: List[Any], ctx: ExecutionContext) -> bool:
-        return any(isinstance(s, str) and self._header.match(s) for s in steps)
+        return any(isinstance(s, str) and self._tag in s
+                   and next(_find_blocks(s, self._header, self._tag), None) is not None
+                   for s in steps)
 
 
 class SqlBlockStage(StageProcessor):
@@ -93,21 +153,31 @@ class SqlBlockStage(StageProcessor):
         self.read_only = read_only
         self._header = _header_re(tag)
 
+    def _step(self, dest: Any, inner: str) -> dict:
+        query = parse_sql(inner)
+        if self.read_only and "$select" not in query:
+            raise ValueError(
+                "sql{ … } is read-only; use sql_write{ … } for "
+                "INSERT/UPDATE/DELETE"
+            )
+        step: dict = {"op": self.op, "query": query}
+        if dest is not None:
+            step["to"] = dest
+        return step
+
     def apply(self, steps: List[Any], ctx: ExecutionContext) -> List[Any]:
         out: List[Any] = []
         for s in steps:
-            if isinstance(s, str) and self._header.match(s):
-                dest, inner = _extract(s, self._header, self.tag)
-                query = parse_sql(inner)
-                if self.read_only and "$select" not in query:
-                    raise ValueError(
-                        "sql{ … } is read-only; use sql_write{ … } for "
-                        "INSERT/UPDATE/DELETE"
-                    )
-                step: dict = {"op": self.op, "query": query}
-                if dest is not None:
-                    step["to"] = dest
-                out.append(step)
-            else:
+            blocks = (list(_find_blocks(s, self._header, self.tag))
+                      if isinstance(s, str) and self.tag in s else [])
+            if not blocks:
                 out.append(s)
+            elif len(blocks) == 1 and not (s[:blocks[0][0]] + s[blocks[0][1]:]).strip():
+                out.append(self._step(*blocks[0][2:]))      # the whole string is one block
+            else:
+                parts, pos = [], 0
+                for start, end, dest, inner in blocks:
+                    parts += [s[pos:start], _text_literal(self._step(dest, inner))]
+                    pos = end
+                out.append("".join(parts) + s[pos:])
         return out

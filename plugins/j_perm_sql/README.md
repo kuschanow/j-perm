@@ -34,7 +34,7 @@ engine.apply([
 #   ('UPDATE "users" SET "name" = ? WHERE "id" = ?', ['Bob', 1])
 ```
 
-* **Text blocks**: one block per spec string, `[/dest =] sql{ … }`. SQL keywords are case-insensitive; `$(/pointer)` becomes a bound parameter. `sql{ … }` accepts `SELECT` only; `update`/`delete` without `where` must end in `all`.
+* **Text blocks**: `[/dest =] sql{ … }` is a statement of the text syntax: it can share a string with other statements (`;` or newline) and sit inside `foreach` / `if` bodies. SQL keywords are case-insensitive; `$(/pointer)` becomes a bound parameter. `sql{ … }` accepts `SELECT` only; `update`/`delete` without `where` must end in `all`.
 * **JSON form**: `{"op": "sql", "to": "/rows", "query": {"$select": {…}}}` covers the full `SELECT` surface (joins, subqueries, CTEs, windows, set operations, `LIKE`, `IS NULL`, …) and `$insert` / `$update` / `$delete` for `sql_write`.
 * **Dialects**: `paramstyle` (`qmark`, `format`, `numeric`, `named`) or a full `RenderOptions(paramstyle=…, identifier_quote=…, pagination="limit"|"fetch", concat_operator=…)` via `dialect=`.
 * **Async**: a coroutine executor registers an async handler — build with `build_async()` and run with `apply_async`.

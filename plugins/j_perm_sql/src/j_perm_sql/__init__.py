@@ -23,7 +23,7 @@ Quick start::
         source={}, dest={},
     )
 """
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 from .constructs import build_sql_specials
 from .constructs_write import build_sql_write_specials
