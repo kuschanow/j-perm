@@ -30,7 +30,7 @@ engine.apply(spec, source={"orders": [{"price": 5, "qty": 3}, {"price": 50, "qty
 | A text **expression** inside a template string | `"${= $(/price) * $(/qty)}"` (see [`${= …}`](#-expr--expressions-inside-templates)) |
 | Code read from the document by `exec` | `exec /script` where `/script` holds a string |
 
-The text stage is registered by `build_default_engine()` / `EngineBuilder()` unless you pass `text_syntax=False`; with it disabled a string step is an error. Parsing happens before execution and does not depend on the data, so text specs can be [compiled](Compilation) like JSON ones.
+The text stage is registered by the core language (`build_default_engine()` / `EngineBuilder()`) unless you pass `core=CorePlugin(text_syntax=False)`, or remove it with `remove_stage("parse_text")`; with it disabled a string step is an error. Parsing happens before execution and does not depend on the data, so text specs can be [compiled](Compilation) like JSON ones.
 
 ```python
 engine.apply(['/a = 1', {"op": "set", "path": "/b", "value": 2}, '/c = $(@:/a) + $(@:/b)'],

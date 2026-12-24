@@ -127,7 +127,7 @@ class Limits:
     ``limits.<group>`` gives the resolved values of that group.
     """
 
-    __slots__ = ("_preset", "_overrides", "_groups")
+    __slots__ = ("_preset", "_overrides", "_groups", "_resolved")
 
     def __init__(self, preset: str = "default", **overrides: Mapping[str, Any]) -> None:
         if preset not in ("default", "strict"):
@@ -145,6 +145,8 @@ class Limits:
         object.__setattr__(self, "_preset", preset)
         object.__setattr__(self, "_overrides", clean)
         object.__setattr__(self, "_groups", None)
+        # resolved groups of a bound instance (its table can no longer change)
+        object.__setattr__(self, "_resolved", {})
 
     # -- presets -----------------------------------------------------------
 
@@ -203,6 +205,9 @@ class Limits:
     def __getattr__(self, name: str) -> LimitValues:
         if name.startswith("_"):
             raise AttributeError(name)
+        cached = self._resolved.get(name)
+        if cached is not None:
+            return cached
         table = self._table()
         if name not in table:
             raise AttributeError(
@@ -215,7 +220,10 @@ class Limits:
         if unknown:
             raise AttributeError(f"unknown limit field(s) {', '.join(unknown)} in group {name!r}")
         values.update(extra)
-        return LimitValues(name, values)
+        resolved = LimitValues(name, values)
+        if self._groups is not None:      # bound: the group table is fixed
+            self._resolved[name] = resolved
+        return resolved
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError("Limits is immutable: use .replace(...)")

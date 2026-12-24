@@ -17,8 +17,12 @@ from j_perm import (
     build_default_async_engine,
     build_default_engine,
 )
+from j_perm.core import ExecutionContext, UnknownStepError
+from j_perm.errors import LimitValueError
+from j_perm.handlers.ops import SetHandler
+from j_perm.resolvers.pointer import PointerResolver
 from j_perm.registries import RegistryKind
-from j_perm.builder import _builtin_construct_keys
+from j_perm.core_plugin import _builtin_construct_keys, text_functions
 
 
 class _Tag(ActionHandler):
@@ -47,7 +51,7 @@ class TestLimits:
 
     def test_limits_reach_handlers(self):
         eng = EngineBuilder(limits=Limits(ops={'max_foreach_items': 2})).build()
-        with pytest.raises(Exception, match="2"):
+        with pytest.raises(LimitValueError, match=r"exceeds maximum \(2\)"):
             eng.apply({"op": "foreach", "in": "/xs", "do": []}, source={"xs": [1, 2, 3]}, dest={})
 
     def test_frozen(self):
@@ -130,9 +134,16 @@ class TestLimitGroups:
             LimitGroup("g", {"x": 1})  # type: ignore[dict-item]
         with pytest.raises(TypeError, match="LimitGroup"):
             EngineBuilder().add_limit_group("demo")
-        for reserved in ("run", "ops", "preset"):
+        for reserved in ("run", "preset"):
             with pytest.raises(ValueError, match="reserved"):
                 EngineBuilder().add_limit_group(LimitGroup(reserved, {}))
+        # "ops" belongs to the core language: not replaced by accident...
+        with pytest.raises(ValueError, match="already declared"):
+            EngineBuilder().add_limit_group(LimitGroup("ops", {}))
+        # ...but a bare engine has no "ops", and the core's can be swapped on purpose
+        assert [g.name for g in EngineBuilder(core=False).limit_groups()] == ["run"]
+        b = EngineBuilder(core=False).add_limit_group(LimitGroup("ops", {}))
+        assert [g.name for g in b.limit_groups()] == ["run", "ops"]
 
     def test_remove_and_list(self):
         b = EngineBuilder().add_limit_group(self._group())
@@ -196,22 +207,76 @@ class TestBuilderBasics:
 
     def test_introspection(self):
         b = EngineBuilder()
-        assert "foreach" in b.ops and "$ref" in b.constructs and "$func" in b.constructs
-        assert set(_builtin_construct_keys()) <= set(b.constructs)
+        ops, constructs = b.registered("op"), b.registered("construct")
+        assert "foreach" in ops and "$ref" in constructs and "$func" in constructs
+        assert set(_builtin_construct_keys()) <= set(constructs)
+        assert b.entries("op").keys() == set(ops)
         assert len(b.plugins) == 1 and isinstance(b.plugins[0], CorePlugin)
 
     def test_bare_engine_has_no_ops(self):
-        b = EngineBuilder(core=False, text_syntax=False)
-        assert b.ops == () and b.constructs == ()
+        b = EngineBuilder(core=False)
+        assert b.registered("op") == () and b.registered("stage") == ()
+        # the language's kinds do not exist without the language
+        assert "construct" not in b.registry_kinds() and not hasattr(b, "add_caster")
         eng = b.build()
-        with pytest.raises(Exception):
+        with pytest.raises(UnknownStepError):
             eng.apply({"op": "set", "path": "/a", "value": 1}, source={}, dest={})
+        # values are returned as they are: no constructs, no templates
+        ctx = ExecutionContext(source={"x": 1}, dest={}, engine=eng)
+        assert eng.process_value({"$ref": "/x", "t": "${/x}"}, ctx) == {"$ref": "/x", "t": "${/x}"}
 
     def test_constructs_override(self):
-        eng = EngineBuilder(constructs={"$shout": lambda n, c: "HI"}).build()
+        eng = EngineBuilder(core=CorePlugin(constructs={"$shout": lambda n, c: "HI"})).build()
         assert eng.apply({"/a": {"$shout": 1}}, source={}, dest={}) == {"a": "HI"}
         # built-in constructs are gone, $func is always present
         assert eng.apply({"/a": {"$len": [1]}}, source={}, dest={}) == {"a": {"$len": [1]}}
+
+
+class TestEngineLevel:
+    """The builder's own kinds: value handlers and components."""
+
+    def test_options_of_the_language_point_to_the_core_plugin(self):
+        with pytest.raises(TypeError, match=r"core=CorePlugin\(casters=\.\.\.\)"):
+            EngineBuilder(casters={})
+        with pytest.raises(TypeError, match="unexpected keyword argument 'bogus'"):
+            EngineBuilder(bogus=1)
+
+    def test_value_handler(self):
+        class Upper:
+            def matches(self, step):
+                return isinstance(step, str)
+
+        class Up:
+            def execute(self, step, ctx):
+                return step.upper()
+
+        upper = Up()
+
+        eng = EngineBuilder(core=False).add_op(
+            "set", factory=lambda bctx: SetHandler()).add_value_handler(
+            "upper", upper, matcher=Upper(), priority=1).build()
+        # every string the op evaluates goes through it — the path too
+        assert eng.apply({"op": "set", "path": "/a", "value": "hi"}, source={}, dest={}) == {"A": "HI"}
+        # the matcher may depend on other registrations
+        seen = []
+        EngineBuilder(core=False).add_value_handler(
+            "x", upper, matcher_factory=lambda bctx: seen.append(bctx.entries("op")) or Upper()).build()
+        assert seen == [{}]
+        for kw in ({}, {"matcher": Upper(), "matcher_factory": lambda bctx: Upper()}):
+            with pytest.raises(TypeError, match="exactly one of matcher"):
+                EngineBuilder().add_value_handler("x", upper, **kw)
+
+    def test_components(self):
+        class Resolver(PointerResolver):
+            pass
+
+        eng = EngineBuilder().add_component("resolver", factory=lambda bctx: Resolver()).build()
+        assert type(eng.resolver) is Resolver
+        assert eng.apply("/a = 1", source={}, dest={}) == {"a": 1}
+        # the core resolver follows the ops limits; a bare engine gets the plain one
+        assert type(EngineBuilder(core=False).build().resolver) is PointerResolver
+        with pytest.raises(ValueError, match="unknown engine component 'parser'"):
+            EngineBuilder().add_component("parser", object())
 
 
 class TestRegistration:
@@ -302,11 +367,11 @@ class TestRegistration:
                .remove_construct("$regex_match")
                .remove_stage("parse_text")
                .build())
-        with pytest.raises(Exception):
+        with pytest.raises(UnknownStepError, match="foreach"):
             eng.apply({"op": "foreach", "in": "/x", "do": []}, source={"x": []}, dest={})
         out = eng.apply({"/a": {"$regex_match": {"pattern": "a", "string": "a"}}}, source={}, dest={})
         assert out == {"a": {"$regex_match": {"pattern": "a", "string": "a"}}}
-        with pytest.raises(Exception):
+        with pytest.raises(UnknownStepError, match="'/a = 1'"):
             eng.apply("/a = 1", source={}, dest={})
 
     def test_remove_unknown_is_an_error(self):
@@ -345,8 +410,10 @@ class TestRegistration:
         assert b._entries["restriction_group"][("ops", "mine")] == ("set", "delete")
 
     def test_unknown_attribute(self):
-        with pytest.raises(AttributeError, match="no attribute 'add_nothing'"):
+        # add_<kind> of an unknown kind says where kinds come from
+        with pytest.raises(AttributeError, match="unknown registry kind 'nothing'.*CorePlugin"):
             EngineBuilder().add_nothing
+        assert not hasattr(EngineBuilder(core=False), "add_caster")
         with pytest.raises(AttributeError, match="no attribute 'frobnicate'"):
             EngineBuilder().frobnicate
         with pytest.raises(AttributeError, match="unknown registry kind 'nothing'"):
@@ -440,9 +507,10 @@ class TestRegistration:
         assert calls == [(Engine, False)]
 
     def test_build_context_once(self):
-        bctx = BuildContext(is_async=False, limits=Limits(), casters={})
+        bctx = BuildContext(is_async=False, limits=Limits(), registrations={"op": {"x": 1}})
         a = bctx.once("k", object)
         assert bctx.once("k", object) is a
+        assert bctx.entries("op") == {"x": 1} and bctx.entries("nothing") == {}
 
 
 class TestPlugins:
@@ -626,9 +694,9 @@ class TestTextFunctions:
     def test_casters_are_functions(self):
         eng = EngineBuilder().add_caster("half", lambda v: v / 2).add_caster("not-ident", str).build()
         assert eng.apply("/a = half(9)", source={}, dest={}) == {"a": 4.5}
-        names = EngineBuilder().add_caster("not-ident", str).text_functions()
+        names = text_functions(EngineBuilder().add_caster("not-ident", str))
         assert "not-ident" not in names and "int" in names
-        assert "int" not in EngineBuilder().remove_caster("int").text_functions()
+        assert "int" not in text_functions(EngineBuilder().remove_caster("int"))
 
     def test_registered_function_wins_and_removal_restores_user_function(self):
         spec = 'def len(x) { return "mine" }; /a = len([1, 2])'
@@ -642,7 +710,7 @@ class TestTextFunctions:
                   .add_text_function("repeat", construct="$repeat", short=True).build())
         spec = "/a = repeat(1)"
         assert custom.apply(spec, source={}, dest={}) == {"a": ["x"]}
-        with pytest.raises(Exception, match="repeat"):
+        with pytest.raises(ValueError, match="Function 'repeat' is not defined"):
             plain.apply(spec, source={}, dest={})
 
 
@@ -657,7 +725,7 @@ class TestTemplatePrefixes:
         # "|" quotes the brace for "%"; "^" has no quotes, so its brace closes
         assert seen == ["|}|", "'"] and out == {"a": 1, "b": "2'}"}
         assert "quotes='|'" in repr(EngineBuilder().add_template_prefix(
-            "%", print, quotes="|")._prefixes["%"])
+            "%", print, quotes="|").entries("template_prefix")["%"])
 
     def test_prefix_validation(self):
         with pytest.raises(ValueError, match="braces"):

@@ -23,6 +23,7 @@ from typing import Any, Callable
 from ..core import ExecutionContext
 from .signals import RawValueSignal
 from . import constructs as _c
+from ..text_values import DEFAULT_RENDERER
 
 AsyncSpecialFn = Callable[[Mapping[str, Any], ExecutionContext], Any]
 
@@ -251,12 +252,14 @@ def make_str_split_handler(max_results: int = 100_000) -> AsyncSpecialFn:
     return str_split_handler
 
 
-def make_str_join_handler(max_result_length: int = 10_000_000) -> AsyncSpecialFn:
+def make_str_join_handler(max_result_length: int = 10_000_000, renderer=None) -> AsyncSpecialFn:
+    render = renderer if renderer is not None else DEFAULT_RENDERER
+
     async def str_join_handler(node, ctx):
         spec = node["$str_join"]
         array = await ctx.engine.process_value_async(spec.get("array", []), ctx)
         separator = await ctx.engine.process_value_async(spec.get("separator", ""), ctx)
-        return _c._join_compute(array, separator, max_result_length)
+        return _c._join_compute(array, separator, max_result_length, render)
     return str_join_handler
 
 
@@ -270,10 +273,12 @@ async def str_slice_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> A
     return string[start:end]
 
 
-def make_concat_handler(max_result_length: int = 10_000_000) -> AsyncSpecialFn:
+def make_concat_handler(max_result_length: int = 10_000_000, renderer=None) -> AsyncSpecialFn:
+    render = renderer if renderer is not None else DEFAULT_RENDERER
+
     async def concat_handler(node, ctx):
         parts = await ctx.engine.process_value_async(node["$concat"], ctx, _unescape=False)
-        return _c._concat_compute(parts, max_result_length)
+        return _c._concat_compute(parts, max_result_length, render)
     return concat_handler
 
 

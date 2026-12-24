@@ -1,6 +1,6 @@
 # Extending
 
-Everything in j-perm, including the core language, is registered through `EngineBuilder`: operations, `$`-constructs, casters, template prefixes, stages, named pipelines, namespaces and sandbox restriction kinds. This page shows how to write each piece, how to make operations with nested bodies compile, and how to package them as a plugin. The builder API itself is described on [Engine-and-Builder](Engine-and-Builder).
+Everything in j-perm, including the core language, is registered through `EngineBuilder`: operations, `$`-constructs, casters, template prefixes, stages, named pipelines, namespaces and sandbox restriction kinds. The core language is itself a plugin, `CorePlugin`: it defines the kinds `construct`, `caster`, `template_prefix` and `text_function`, so plugins that add those need the core installed (the default). This page shows how to write each piece, how to make operations with nested bodies compile, and how to package them as a plugin. The builder API itself is described on [Engine-and-Builder](Engine-and-Builder).
 
 - [The model in one paragraph](#the-model-in-one-paragraph)
 - [Operations](#operations)
@@ -42,7 +42,7 @@ engine = EngineBuilder().add_op("stamp", Stamp()).build()
 - **Matchers.** The default matcher is `OpMatcher(name)` (`{"op": name}`). For key-based dispatch use `j_perm.matchers.KeyMatcher("$key")` or your own `ActionMatcher` (`matches(step) -> bool`). Plain dicts without `op` and without `$`-keys are rewritten into `set` steps by the shorthand stage before matching, so dispatch on `op` or a `$`-key. `priority` (default 10) orders matchers; the first match wins.
 - **Async twin.** Subclass `AsyncActionHandler` (`async def execute`) and register both through a factory: `add_op("stamp", factory=lambda bctx: AsyncStamp() if bctx.is_async else Stamp())`.
 - **Sandboxes and counting** are automatic: the main pipeline reports each step under `ops` with the registered name and counts it against `max_operations`.
-- **Key checking is opt-in.** If the handler has a `step_keys` attribute (a set of allowed keys; `op` is always allowed), the pipeline rejects any other key with `ValueError: stamp: unknown key 'pth' (allowed: path)`, at run time and in `engine.compile`. The core operations all declare theirs (`j_perm.builder.CORE_OP_KEYS`); handlers without `step_keys` are not checked.
+- **Key checking is opt-in.** If the handler has a `step_keys` attribute (a set of allowed keys; `op` is always allowed), the pipeline rejects any other key with `ValueError: stamp: unknown key 'pth' (allowed: path)`, at run time and in `engine.compile`. The core operations all declare theirs (`j_perm.core_plugin.CORE_OP_KEYS`); handlers without `step_keys` are not checked.
 
 ## Compilation support
 
@@ -207,7 +207,7 @@ engine.apply('/v = first_of($(/a), $(/b), "none")', source={"a": None, "b": 2}, 
 - Arguments are checked when the text is parsed: a wrong count or an unknown option is a located `TextSyntaxError`.
 - Every caster is a text function too (`int(x)`, and a plugin's `cents(x)` → `$cast`), unless a text function of that name is registered.
 - A registered name wins over a user function of the same name; `remove_text_function("len")` hands the name back to user functions.
-- `builder.text_functions()` shows the table an engine will have. It applies to text steps, `${= …}` and `engine.compile`.
+- `j_perm.core_plugin.text_functions(builder)` shows the table an engine will have. It applies to text steps, `${= …}` and `engine.compile`.
 
 ## Casters and template prefixes
 
@@ -400,7 +400,7 @@ EngineBuilder(limits=Limits(repeat={"max_times": 2})).use(RepeatPlugin()).build(
 ```
 
 - The values are read in the **factory**, when the engine is built, and kept by the handler; nothing reads `Limits` at run time.
-- `LimitField(default, strict=…)`: `strict` defaults to `default`. Group and field names are identifiers; `run`, `ops` and `preset` are reserved.
+- `LimitField(default, strict=…)`: `strict` defaults to `default`. Group and field names are identifiers; `run` and `preset` are reserved, and a group already declared differently (such as the core's `ops`) cannot be replaced by accident.
 - To make the group known without `.use()` — so `Limits(repeat=…)` can be checked, and `Limits.strict().repeat` read, as soon as the package is installed — declare it as an entry point:
 
   ```toml
@@ -468,7 +468,7 @@ Details: [Engine-and-Builder → Registry kinds](Engine-and-Builder#registry-kin
 
 Checklist for a plugin package:
 
-- Use factories (`factory=lambda bctx: …`) for anything that differs between `build()` and `build_async()`, or that reads `bctx.limits` / `bctx.casters`.
+- Use factories (`factory=lambda bctx: …`) for anything that differs between `build()` and `build_async()`, or that reads `bctx.limits` / `bctx.entries(kind)`.
 - Declare your limits as a `LimitGroup` ([Limits of a plugin](#limits-of-a-plugin)), read them from `bctx.limits.<group>` and raise a subclass of `LimitExceededError` when one is hit.
 - Give the plugin a `name` attribute (informational) and keep `install` free of side effects other than registrations.
 - Test with both `build()` and `build_async()`, with `engine.compile`, and under a `policy=` that denies what your plugin reads.

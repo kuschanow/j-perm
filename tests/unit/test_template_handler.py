@@ -2,6 +2,8 @@
 
 import pytest
 from j_perm import (
+    CorePlugin,
+    EngineBuilder,
     TemplMatcher,
     TemplSubstHandler,
     template_unescape,
@@ -221,8 +223,8 @@ class TestTemplateHandlerEdgeCases:
         assert result["result"] == "helloextra"
 
     def test_template_with_dict_value_renders_as_json(self):
-        """Dict/list value in flat template is JSON-serialized (line 211)."""
-        engine = build_default_engine()
+        """With text_containers="json" a dict in a flat template is JSON text."""
+        engine = EngineBuilder(core=CorePlugin(text_containers="json")).build()
 
         result = engine.apply(
             {"/result": "data: ${/obj}"},

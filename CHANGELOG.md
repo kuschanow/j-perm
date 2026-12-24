@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.0.1
+
+- **The builder no longer knows the language.** `EngineBuilder` assembles engines from
+  registrations; the j-perm language is `CorePlugin`, installed by default, and its options
+  moved there: `EngineBuilder(core=CorePlugin(constructs=…, casters=…, text_syntax=…,
+  text_values=…, text_containers=…))`. Passing them to `EngineBuilder` raises `TypeError` with
+  that hint. `EngineBuilder(core=False)` is a bare engine; `core=` also takes another language
+  plugin.
+- The kinds of the language (`construct`, `caster`, `template_prefix`, `text_function`) and the
+  limit group `ops` are defined by `CorePlugin`. New builder kinds: `value_handler` (the value
+  pipeline is assembled from registrations) and `component` (replace the pointer `resolver` /
+  `processor`). `RegistryKind(claims=…)` lets a kind reserve `name:` words against namespaces.
+- `BuildContext.casters`, `.text_functions` and `.render` gave way to `bctx.entries(kind)`;
+  `builder.ops` / `.constructs` / `.text_functions()` to `builder.registered(kind)`,
+  `builder.entries(kind)` and `j_perm.core_plugin.text_functions(builder)`. `CorePlugin` and
+  `CORE_OP_KEYS` live in `j_perm.core_plugin` (`CorePlugin` is still exported from `j_perm`).
+- **Text of values in strings.** How a value is written when it becomes part of a string
+  (splicing `"p, ${/x}"`, `$concat`, `$str_join`, the `str` cast) is a setting of the language:
+  `CorePlugin(text_values={None: "null", True: "yes", False: "no"},
+  text_containers="values" | "json" | "python")`. Any string can be given for `None`, `True`
+  and `False`.
+- **Changed default:** 2.0.0 wrote these values as JSON (`null`, `true`, `{"a": 1}`); the default
+  is now Python's text everywhere (`None`, `True`, `{'a': 1}`). For `None` / `True` / `False`
+  this is the 1.x behavior; lists and dicts spliced into a template were JSON in 1.x (while
+  `$str_join` wrote them as Python text) — `text_containers="json"` gives that. For the 2.0.0 output use
+  `EngineBuilder(core=CorePlugin(text_values={None: "null", True: "true", False: "false"},
+  text_containers="json"))`.
+- The `str` cast (`${str:/x}`, `str(...)`) writes values the same way as splicing.
+- Argument errors of `sandbox(...)` in the text syntax are located `TextSyntaxError`s, like the
+  argument errors of every other text function (they were plain `ValueError`s).
+- Building an engine is faster (~0.35 ms): resolved limit groups are cached.
+
 ## 2.0.0
 
 A breaking release that tightens the language before its public announcement.

@@ -35,7 +35,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "j-perm>=2.0.0",
+    "j-perm>=2.0.1",
 ]
 
 [tool.pytest.ini_options]

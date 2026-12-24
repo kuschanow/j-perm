@@ -19,16 +19,17 @@ j-perm 2.0 keeps the JSON spec format, and most 1.x specs run unchanged. The bre
 | If your code… | Do this |
 |---|---|
 | passes limit keywords to `build_default_engine(...)` (`regex_timeout=`, `max_operations=`, `value_max_depth=`, …) | Move them into `limits=Limits(run={…}, ops={…})`: `max_operations`, `max_function_recursion_depth` and `value_max_depth` go to `run`, every other limit to `ops`. See [Security-and-Limits](Security-and-Limits#limits). |
-| passes `specials=` / `jmes_options=` | `constructs=` / `.use(JmesPathPlugin(options=...))`. |
-| imports `j_perm.factory` | Import from `j_perm` (the module is now `j_perm.builder`). |
+| passes `specials=` / `casters=` / `jmes_options=` | `core=CorePlugin(constructs=...)` / `core=CorePlugin(casters=...)` / `.use(JmesPathPlugin(options=...))`. Options of the language belong to `CorePlugin`; passed to `EngineBuilder` they raise `TypeError` with this hint. |
+| imports `j_perm.factory` | Import from `j_perm` (the builder is `j_perm.builder`, the language `j_perm.core_plugin`). |
 | uses `${?…}` JMESPath templates | Install the `j-perm-jmespath` plugin, or rewrite as `${= …}` expressions. Without the plugin `${?…}` raises. |
-| imports `CORE_HANDLERS`, `STRING_HANDLERS`, `get_all_handlers` … from `j_perm.construct_groups` | Pass group names: `EngineBuilder(constructs=["refs", "strings"])`. See [Engine construction](#engine-construction). |
+| imports `CORE_HANDLERS`, `STRING_HANDLERS`, `get_all_handlers` … from `j_perm.construct_groups` | Pass group names: `EngineBuilder(core=CorePlugin(constructs=["refs", "strings"]))`. See [Engine construction](#engine-construction). |
 | uses `try` / `on_failure` to catch sandbox denials, limits or namespace errors | They are no longer caught (`FATAL_ERRORS`). Handle them in the host. |
 | uses `$return` or the error in `on_failure`, or relies on it writing to the caller's dest | `on_failure` now runs like an `except` inside the function. See [below](#functions-errors-and-strictness). |
 | calls a function as a step (`f()`, `{"$func": …}`) to get its value | Assign it: `/x = f()`. A step call discards the value. |
 | builds a pointer from a nested template, `${/a/${/k}}`, and expects the text | It now reads the pointer. Use `"/a/${/k}"` for the text. |
 | has extra or misspelled keys in core operations | Remove them: unknown keys raise `ValueError`. |
 | uses the text functions `lslice(…)` or `regex_*(pattern, string, …)` | `slice(…)` for lists and strings; `regex_*(string, pattern, …)`. |
+| splices a list or dict into a string to get JSON text, `"payload=${/obj}"` | It is written as Python text now (`{'k': None}`), as by `$str_join`. For JSON: `core=CorePlugin(text_containers="json")`, or `{"op": "serialize", …}` for one value. |
 | writes text specs with `:` and indentation | Use braces `{ … }`, and `;` or newlines between statements. |
 | uses the text statement `op "name"(key: value, …) { … }` | Write the operation as a JSON object statement: `{"op": "name", "key": value, "do": ["…text…"]}`. See [Text syntax](#text-syntax). |
 | has `${…}` placeholders with operators, such as `${/age >= 18}`, that silently gave `null` | They raise `ValueError` with a hint now; write `${= $(/age) >= 18}`. |
@@ -45,7 +46,7 @@ j-perm 2.0 keeps the JSON spec format, and most 1.x specs run unchanged. The bre
 A migration is mostly mechanical, so it is a good job for a coding agent: point it at this page and let it go through the [Checklist](#checklist) row by row. These searches find the places to look at in a project (run them over the Python code and over wherever specs are stored — JSON, YAML, text files):
 
 ```bash
-grep -rnE 'build_default_engine\([^)]*[a-z_]+=|j_perm\.factory' .              # engine construction
+grep -rnE '(build_default_(async_)?engine|EngineBuilder)\([^)]*[a-z_]+=|j_perm\.factory' .  # engine construction
 grep -rnE 'jmes_options|specials=|CORE_HANDLERS|STRING_HANDLERS|get_all_handlers' .  # removed keywords / handler maps
 grep -rnF '${?' .                                                             # ${? …} JMESPath templates
 grep -rnE ':[[:space:]]*$' --include='*.jperm' .                              # indented text blocks (adjust the file pattern)
@@ -53,6 +54,7 @@ grep -rnE '\bop "' .                                                          # 
 grep -rnE '\blslice\(|\bregex_(match|search|findall|replace|split)\(' .       # renamed / reordered text functions
 grep -rnE 'on_failure|"\$func"' .                                             # function semantics
 grep -rnE '\$\{[^}]*\$\{' .                                                   # nested templates ${/a/${/k}}
+grep -rnE '"[^"]+\$\{[^}]+\}|\$\{[^}]+\}[^"]+"' .                                # values spliced into longer strings (lists/dicts: Python text now)
 grep -rnF '??' .                                                              # ?? is null-coalesce now
 grep -rnE 'install_sql|except \(?(ValueError|RuntimeError|RecursionError|TimeoutError)' .  # SQL wiring; catching limits
 grep -rnE '(_|&):/' .                                                         # writes through source / args pointers
@@ -62,7 +64,7 @@ Then run the project's tests: the changes that cannot be found by a search (stri
 
 ## Engine construction
 
-1.x configured everything through keywords of `build_default_engine`. 2.0 has an explicit builder. `build_default_engine(**kw)` is now just `EngineBuilder(**kw).build()`, so it accepts only the builder's keywords: `limits`, `casters`, `core`, `constructs`, `text_syntax`, `data`, `trace_logging`, `trace_repr_max`.
+1.x configured everything through keywords of `build_default_engine`. 2.0 has an explicit builder. `build_default_engine(**kw)` is now just `EngineBuilder(**kw).build()`, so it accepts only the builder's keywords: `limits`, `core`, `data`, `trace_logging`, `trace_repr_max`. The options of the language — `constructs` (formerly `specials`), `casters`, `text_syntax`, `text_values`, `text_containers` — are given to the core language plugin: `build_default_engine(core=CorePlugin(casters={...}))`. See [Engine-and-Builder](Engine-and-Builder#the-core-language-coreplugin).
 
 <!-- no-verify -->
 ```python
@@ -75,7 +77,7 @@ engine = build_default_engine(regex_timeout=1.0, max_operations=50_000, value_ma
 ```python
 # 2.0
 import jmespath
-from j_perm import EngineBuilder, Limits
+from j_perm import CorePlugin, EngineBuilder, Limits
 from j_perm_jmespath import JmesPathPlugin, BuiltinFunctions
 
 class MyFunctions(BuiltinFunctions):
@@ -87,7 +89,7 @@ def fn(node, ctx):
     return "custom"
 
 engine = (EngineBuilder(limits=Limits(ops={'regex_timeout': 1.0}, run={'max_operations': 50_000, 'value_max_depth': 20}),
-                        constructs={"$custom": fn})       # replaces the whole construct table, as specials= did
+                        core=CorePlugin(constructs={"$custom": fn}))   # replaces the whole construct table, as specials= did
           .use(JmesPathPlugin(options=jmespath.Options(custom_functions=MyFunctions())))
           .build())
 engine.apply({"/n": "${?shout(source.name)}"}, source={"name": "ada"}, dest={})   # {'n': 'ADA'}
@@ -97,12 +99,15 @@ An old keyword fails loudly instead of being ignored:
 
 ```python
 build_default_engine(regex_timeout=1.0)
-# TypeError: EngineBuilder.__init__() got an unexpected keyword argument 'regex_timeout'
+# TypeError: EngineBuilder() got an unexpected keyword argument 'regex_timeout'
+
+build_default_engine(casters={"cents": float})
+# TypeError: EngineBuilder(casters=...): casters is an option of the core language: EngineBuilder(core=CorePlugin(casters=...))
 ```
 
 - Every former limit keyword is a field of `Limits` with the same name, in the group `run` or `ops`. Defaults are unchanged except `max_function_recursion_depth`, which is now **50** (was 100). See [Security-and-Limits](Security-and-Limits).
 - To add one construct without replacing the table, use `EngineBuilder().add_construct("$custom", fn)`.
-- The handler maps of `j_perm.construct_groups` (`CORE_HANDLERS`, `LOGICAL_HANDLERS`, `COMPARISON_HANDLERS`, `MATH_HANDLERS`, `STRING_HANDLERS`, `REGEX_HANDLERS`, `COLLECTION_HANDLERS`, `ALL_HANDLERS_NO_CAST`, `get_all_handlers`, `get_all_handlers_with_limits`) are gone. To install only some built-ins, pass names: `EngineBuilder(constructs=["refs", "logic", "$str_*", "$len"])` — groups from `j_perm.CONSTRUCT_GROUPS` (`refs`, `eval`, `logic`, `math`, `strings`, `regex`, `collections`), construct names and patterns. Unlike the old maps, these built-ins get the builder's limits and their async twins. A name that matches nothing raises `ValueError`. See [Engine-and-Builder](Engine-and-Builder#choosing-the-constructs).
+- The handler maps of `j_perm.construct_groups` (`CORE_HANDLERS`, `LOGICAL_HANDLERS`, `COMPARISON_HANDLERS`, `MATH_HANDLERS`, `STRING_HANDLERS`, `REGEX_HANDLERS`, `COLLECTION_HANDLERS`, `ALL_HANDLERS_NO_CAST`, `get_all_handlers`, `get_all_handlers_with_limits`) are gone. To install only some built-ins, pass names: `EngineBuilder(core=CorePlugin(constructs=["refs", "logic", "$str_*", "$len"]))` — groups from `j_perm.CONSTRUCT_GROUPS` (`refs`, `eval`, `logic`, `math`, `strings`, `regex`, `collections`), construct names and patterns. Unlike the old maps, these built-ins get the builder's limits and their async twins. A name that matches nothing raises `ValueError`. See [Engine-and-Builder](Engine-and-Builder#choosing-the-constructs).
 - `j_perm.factory` no longer exists: `import j_perm.factory` raises `ImportError`. Everything it exported is importable from `j_perm`.
 - Engines assembled by hand (`Engine(...)` with your own pipelines) still work. The helpers `j_perm.text.register_text_stage` and `build_default_shorthand_stages` were removed: register `StageNode(..., ParseTextStage(), TextStageMatcher())` and the shorthand stage classes yourself, as shown in [Engine-and-Builder](Engine-and-Builder#engines-without-the-builder). `Engine.__init__` gained the optional keywords `literal_data`, `namespaces` and `restrictions`; the default of `max_function_recursion_depth` is now 50. See [Engine-and-Builder](Engine-and-Builder).
 
@@ -172,7 +177,6 @@ Each row was checked by running the same input on 1.17 and 2.0.
 | `??` in text, with `/a` = `0` / `""` / `false` | `$or`: `5` | null-coalesce `$coalesce`: `0` / `""` / `false` |
 | `??` with `/a` missing | `KeyError` | `5` |
 | `{"$coalesce": [...]}` | not a construct (copied as data) | first non-null value |
-| `null` / booleans spliced into a template, `"v=${/x}"` | `v=None`, `v=True` | `v=null`, `v=true` (JSON spelling, like dicts and lists) |
 | `$unique`, `distinct` on dicts and lists | unhashable items always kept | compared by value (`[[1],[1],[2]]` → `[[1],[2]]`; key order ignored) |
 | `bool` caster (`${bool:/x}`, `$cast`) | `bool(int(x))`: `"false"` → `ValueError`, `"0"` → `False` | strings are parsed: `true`/`yes`/`on`/`1` → `True`, `false`/`no`/`off`/`0`/`""` → `False` (case-insensitive), any other string → `ValueError`; non-strings use `bool(x)` |
 | `{"$sort": {"$ref": "/a"}}` (and the other collection constructs) | `[]` | the argument is evaluated: sorted list |
@@ -184,6 +188,8 @@ Each row was checked by running the same input on 1.17 and 2.0.
 | Defaults and fallbacks (`$default`, `default`, `ignore_missing`) | could swallow any error | never swallow `FATAL_ERRORS` (sandbox denials, limits, namespace errors) |
 | Nested template `"${/user/${/key}}"` | the text `"/user/name"` | the value at `/user/name` |
 | Text functions | `lslice(list, …)`, `slice(string, …)`; `regex_match(pattern, string)` … | `slice(x, …)` for strings and lists; `regex_match(string, pattern)` … (string first, like `replace`, `split`) |
+| A list or dict spliced into a template, `"data: ${/obj}"` | JSON: `data: {"k": null}` (while `$str_join` wrote Python text) | Python text, as every other way of writing a value into a string: `data: {'k': None}`. For the 1.x output: `CorePlugin(text_containers="json")`. `None` / `True` / `False` on their own are `None` / `True` / `False` in both. See [Templates](Templates#text-of-none-true-false-lists-and-dicts). |
+| `$pow` limits, `{"$pow": [1000, 3]}` | every result, the last one too, was checked against `pow_max_base` (1e6): `ValueError` | `pow_max_base` caps the bases (a result that becomes the next base included); the final result is capped by the new `pow_max_result` (1e15): `1000000000` |
 
 Namespaces with word prefixes (`dest:/`, `source:/`, …) are new in 2.0. A pointer that **starts** with `word:/` is now parsed as a namespace reference: in 1.x, `{"$ref": "foo:/x"}` read the key `"foo:"` of the source, in 2.0 it raises `NamespaceError: unknown namespace 'foo'`, and `${dest:/q}` reads the dest instead of returning `None`. Colons later in a pointer (`/a:b`) are unaffected. See [Pointers-and-Namespaces](Pointers-and-Namespaces).
 
@@ -210,7 +216,7 @@ build_default_engine().apply([{"/a": 1}, {"$def": "f", "params": [], "body": [{"
 # {'a': 1}           (1.x: 5)
 ```
 
-**Core operations reject unknown keys.** `{"op": "set", "path": "/a", "value": 1, "bogus": 2}` raises `ValueError: set: unknown key 'bogus' (allowed: create, extend, path, value)`, at run and at compile time (1.x ignored the key). The allowed keys are `j_perm.builder.CORE_OP_KEYS`. `if` accepts `do` as an alias of `then`.
+**Core operations reject unknown keys.** `{"op": "set", "path": "/a", "value": 1, "bogus": 2}` raises `ValueError: set: unknown key 'bogus' (allowed: create, extend, path, value)`, at run and at compile time (1.x ignored the key). The allowed keys are `j_perm.core_plugin.CORE_OP_KEYS`. `if` accepts `do` as an alias of `then`.
 
 ```python
 build_default_engine().apply({"op": "set", "path": "/a", "value": 1, "bogus": 2}, source={}, dest={})

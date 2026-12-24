@@ -2,6 +2,7 @@
 
 import pytest
 from j_perm import Limits, build_default_engine, ref_handler, eval_handler
+from j_perm import CorePlugin
 
 
 class TestBuildDefaultEngine:
@@ -81,7 +82,7 @@ class TestBuildDefaultEngine:
         def custom_special(node, ctx):
             return "custom"
 
-        engine = build_default_engine(constructs={"$custom": custom_special})
+        engine = build_default_engine(core=CorePlugin(constructs={"$custom": custom_special}))
 
         result = engine.apply(
             {"/result": {"$custom": "ignored"}},

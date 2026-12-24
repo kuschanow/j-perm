@@ -1,7 +1,7 @@
 """Tests for the SQL text syntax (parse_sql + sql{ } / sql_write{ } stages)."""
 import pytest
 
-from j_perm import EngineBuilder, build_default_engine
+from j_perm import CorePlugin, EngineBuilder, build_default_engine
 from j_perm_sql import SqlPlugin, SqlWritePlugin
 from j_perm_sql.text import parse_sql
 
@@ -322,7 +322,7 @@ def test_text_literal_round_trips_through_the_text_parser():
 
 
 def test_text_syntax_disabled_on_install():
-    eng = EngineBuilder(text_syntax=False).use(SqlPlugin(lambda sql, params: [], text_syntax=False)).build()
+    eng = EngineBuilder(core=CorePlugin(text_syntax=False)).use(SqlPlugin(lambda sql, params: [], text_syntax=False)).build()
     with pytest.raises(ValueError):
         eng.apply('sql{ select * from t }', source={}, dest={})
 

@@ -58,8 +58,12 @@ class RegistryKind:
                ``remove_<name>(…)`` into the stored key (default: the first
                argument).  Needed when keys are composite.
         apply: ``apply(engine, bctx, entries)`` — called by ``build()`` with
-               the entries left after all adds and removes.  ``None`` for the
-               core kinds, which the builder consumes itself.
+               the entries left after all adds and removes.  ``None`` for kinds
+               consumed in another way (by the builder, or by factories through
+               ``bctx.entries(name)``).
+        claims: ``claims(entries) -> names`` — words this kind uses before a
+               ``:`` (casters ``${int:…}``, template prefixes): no namespace
+               may take them.
         doc:   one line shown by :meth:`EngineBuilder.registry_kinds`.
     """
 
@@ -68,6 +72,7 @@ class RegistryKind:
     key: Optional[Callable[..., Any]] = None
     apply: Optional[Callable[[Any, Any, Mapping[Any, Any]], None]] = None
     doc: str = ""
+    claims: Optional[Callable[[Mapping[Any, Any]], Iterable[str]]] = None
 
     def __post_init__(self) -> None:
         if not self.name.isidentifier():

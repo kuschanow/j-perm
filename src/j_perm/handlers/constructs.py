@@ -38,6 +38,7 @@ from typing import Any, Callable
 import regex
 
 from .signals import RawValueSignal
+from ..text_values import DEFAULT_RENDERER
 from ..core import ExecutionContext
 
 _MISSING = object()
@@ -272,13 +273,13 @@ def _split_compute(string: Any, delimiter: Any, maxsplit: Any, max_results: int)
     return result
 
 
-def _join_compute(array: Any, separator: Any, max_result_length: int) -> Any:
+def _join_compute(array: Any, separator: Any, max_result_length: int,
+                  render: Callable[[Any], str] = DEFAULT_RENDERER) -> Any:
     if not isinstance(array, (list, tuple)):
         raise ValueError(f"$str_join 'array' must be a list, got {type(array).__name__}")
     array_len = len(array)
     if array_len > 0:
-        from .template import render_template_value
-        str_items = [render_template_value(item) for item in array]
+        str_items = [render(item) for item in array]
         total_length = sum(len(s) for s in str_items) + len(separator) * (array_len - 1)
         if total_length > max_result_length:
             raise LimitValueError(
@@ -1346,6 +1347,7 @@ def make_str_split_handler(
 
 def make_str_join_handler(
         max_result_length: int = 10_000_000,
+        renderer: Callable[[Any], str] = None,
 ) -> Callable[[Mapping[str, Any], ExecutionContext], Any]:
     """Factory for ``$str_join`` handler with security limits.
 
@@ -1356,6 +1358,8 @@ def make_str_join_handler(
         Handler function for ``$str_join`` construct.
     """
 
+    render = renderer if renderer is not None else DEFAULT_RENDERER
+
     def str_join_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
         """``$str_join`` construct: join list of strings with separator.
 
@@ -1365,7 +1369,7 @@ def make_str_join_handler(
 
         Behavior:
         * Joins array elements with separator
-        * All elements are converted to strings
+        * Non-strings are rendered as in a ``${…}`` template
         * Returns string
         * Limited to max_result_length
 
@@ -1378,7 +1382,7 @@ def make_str_join_handler(
 
         array = ctx.engine.process_value(spec.get("array", []), ctx)
         separator = ctx.engine.process_value(spec.get("separator", ""), ctx)
-        return _join_compute(array, separator, max_result_length)
+        return _join_compute(array, separator, max_result_length, render)
 
     return str_join_handler
 
@@ -1419,11 +1423,11 @@ def str_slice_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
     return string[start:end]
 
 
-def _concat_compute(parts: Any, max_result_length: int) -> str:
-    from .template import render_template_value
+def _concat_compute(parts: Any, max_result_length: int,
+                    render: Callable[[Any], str] = DEFAULT_RENDERER) -> str:
     if not isinstance(parts, (list, tuple)):
         raise ValueError(f"$concat requires a list, got {type(parts).__name__}")
-    out = "".join(render_template_value(p) for p in parts)
+    out = "".join(render(p) for p in parts)
     if len(out) > max_result_length:
         raise LimitValueError(
             f"$concat would create string of length {len(out)}, "
@@ -1434,6 +1438,7 @@ def _concat_compute(parts: Any, max_result_length: int) -> str:
 
 def make_concat_handler(
         max_result_length: int = 10_000_000,
+        renderer: Callable[[Any], str] = None,
 ) -> Callable[[Mapping[str, Any], ExecutionContext], Any]:
     """Factory for the ``$concat`` handler.
 
@@ -1442,21 +1447,24 @@ def make_concat_handler(
         {"$concat": [<part>, <part>, ...]}
 
     Every part is evaluated; strings are used as-is, other values are rendered
-    exactly as ``${…}`` renders them inside a string (JSON for lists/dicts).
+    exactly as ``${…}`` renders them inside a string (the engine's
+    ``text_values`` / ``text_containers``).
     This is what a mixed string such as ``"Total: ${= $(/a) + 1} EUR"``
     compiles to.
 
     Examples::
 
         {"$concat": ["id-", 42]}                → "id-42"
-        {"$concat": ["tags=", ["a", "b"]]}      → 'tags=["a", "b"]'
+        {"$concat": ["tags=", ["a", "b"]]}      → "tags=['a', 'b']"
     """
+
+    render = renderer if renderer is not None else DEFAULT_RENDERER
 
     def concat_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
         # no unescape here: ``$${`` in literal parts must stay escaped until the
         # outermost process_value, or the joined string would be re-templated.
         parts = ctx.engine.process_value(node["$concat"], ctx, _unescape=False)
-        return _concat_compute(parts, max_result_length)
+        return _concat_compute(parts, max_result_length, render)
 
     return concat_handler
 
