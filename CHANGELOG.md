@@ -30,6 +30,8 @@
 - The `str` cast (`${str:/x}`, `str(...)`) writes values the same way as splicing.
 - Argument errors of `sandbox(...)` in the text syntax are located `TextSyntaxError`s, like the
   argument errors of every other text function (they were plain `ValueError`s).
+- **j-perm-sql 1.0.2** requires `j-perm>=2.0.1` (no change in the plugin itself; its tests use
+  `CorePlugin(text_syntax=…)`). `j-perm-jmespath 1.0.0` works with 2.0.1 unchanged.
 - Building an engine is faster (~0.35 ms): resolved limit groups are cached.
 
 ## 2.0.0
