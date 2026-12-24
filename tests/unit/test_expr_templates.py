@@ -3,7 +3,7 @@
 import pytest
 
 from j_perm import EngineBuilder, Limits, build_default_engine
-from j_perm.handlers.template import TemplSubstHandler, render_template_value
+from j_perm.handlers.template import TemplSubstHandler
 from j_perm.errors import LimitRecursionError, LimitRuntimeError, LimitTimeoutError, LimitValueError  # noqa: F401
 
 
@@ -74,7 +74,7 @@ class TestMixedStrings:
 class TestConcat:
     def test_construct(self, eng):
         res = run(eng, {"/x": {"$concat": ["id-", 42, "-", {"a": 1}, None, True]}})
-        assert res == {"x": 'id-42-{"a": 1}nulltrue'}
+        assert res == {"x": "id-42-{'a': 1}NoneTrue"}
 
     def test_text_syntax(self, eng):
         assert run(eng, '/x = concat("a", 1, [2])') == {"x": "a1[2]"}
@@ -100,4 +100,3 @@ def test_handler_public_substitute(eng):
     ctx = ExecutionContext(source={"v": 1}, dest={}, engine=eng)
     assert h.substitute("v=${/v}", ctx) == "v=1"
     assert h.execute(5, ctx) == 5
-    assert render_template_value([1]) == "[1]"

@@ -84,13 +84,13 @@ Compile when the **same spec runs many times**: a request handler, a batch over 
 
 | Run | Time per run |
 |---|---|
-| `engine.apply(text_spec, …)` (parse cached after the first call) | 0.79 ms |
-| `engine.apply(json_spec, …)` (same spec, pre-parsed to JSON) | 0.74 ms |
-| `compiled.apply(…)` (text or JSON) | 0.63 ms |
+| `engine.apply(text_spec, …)` (parse cached after the first call) | 0.39 ms |
+| `engine.apply(json_spec, …)` (same spec, pre-parsed to JSON) | 0.38 ms |
+| `compiled.apply(…)` (text or JSON) | 0.33 ms |
 
-- Compiling saves shorthand expansion, handler lookup and, for text, copying the cached parse — here about 15–25%. Most of the time goes into evaluating values, which compilation never skips.
-- The first `apply` of a text spec pays for parsing (here 2.8 ms); later calls with the same text hit the cache.
-- A spec that runs **once** gains nothing. Compiling costs one parse plus a cheap walk: here 2.8 ms for the text spec and 0.03 ms for the JSON one.
+- Compiling saves shorthand expansion, handler lookup and, for text, copying the cached parse — here about 15–20%. Most of the time goes into evaluating values, which compilation never skips.
+- The first `apply` of a text spec pays for parsing (here 1.2 ms); later calls with the same text hit the cache.
+- A spec that runs **once** gains nothing. Compiling costs one parse plus a cheap walk: here 1.2 ms for the text spec and 0.01 ms for the JSON one.
 
 For more numbers see [Benchmarks](Benchmarks).
 

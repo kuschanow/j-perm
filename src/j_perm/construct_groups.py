@@ -4,10 +4,10 @@ One table serves two purposes:
 
 * choosing which built-ins an engine gets::
 
-      EngineBuilder(constructs=["refs", "logic", "strings", "$len"])
+      EngineBuilder(core=CorePlugin(constructs=["refs", "logic", "strings", "$len"]))
 
   (group names, construct names and ``fnmatch`` patterns such as
-  ``"$str_*"`` may be mixed; the builder creates each handler itself, so it
+  ``"$str_*"`` may be mixed; each handler is created at build time, so it
   gets the builder's limits and its async twin under ``build_async()``);
 
 * sandbox rules: ``{"constructs": {"deny": ["regex"]}}`` — the same names are

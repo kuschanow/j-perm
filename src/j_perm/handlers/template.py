@@ -58,24 +58,10 @@ from typing import Any, Callable
 
 from ..core import ActionHandler, ActionMatcher, DeferredValue, ExecutionContext
 from ..casters import BUILTIN_CASTERS
+from ..text_values import DEFAULT_RENDERER
 
 #: A ``${<prefix>…}`` resolver: ``fn(body, ctx) -> value``.
 ExprResolver = Callable[[str, ExecutionContext], Any]
-
-
-def render_template_value(val: Any) -> str:
-    """Render a value spliced into a larger string.
-
-    Strings are kept as they are; everything else is written as JSON, so
-    ``None``/``True``/``False`` become ``null``/``true``/``false`` and containers
-    become JSON text.  Used by ``${…}`` in mixed strings, ``$concat`` and
-    ``$str_join``.
-    """
-    if isinstance(val, str):
-        return val
-    if val is None or isinstance(val, (bool, Mapping, list, tuple)):
-        return json.dumps(val, ensure_ascii=False)
-    return str(val)
 
 
 #: quote characters of the ``${= …}`` text syntax
@@ -204,8 +190,10 @@ class TemplSubstHandler(ActionHandler):
             expr_resolvers: Mapping[str, ExprResolver] | None = None,
             max_result_length: int = 10_000_000,
             text_functions: Any = None,
+            renderer: Optional[Callable[[Any], str]] = None,
     ) -> None:
         self._text_functions = text_functions
+        self._render = renderer if renderer is not None else DEFAULT_RENDERER
         self._casters = dict(casters) if casters else BUILTIN_CASTERS
         self._resolvers: dict[str, ExprResolver] = dict(expr_resolvers or {})
         # longest first, so "??" wins over "?"
@@ -285,7 +273,7 @@ class TemplSubstHandler(ActionHandler):
             elif body.lstrip().startswith("="):
                 raise _nested_expression_error(body)
             else:
-                out.append(render_template_value(self._resolve_expr(body, ctx)))
+                out.append(self._render(self._resolve_expr(body, ctx)))
         return self._check_len("".join(out))
 
     def _deferred_join(self, parts, ctx: ExecutionContext) -> DeferredValue:
@@ -300,11 +288,11 @@ class TemplSubstHandler(ActionHandler):
                 fixed.append(len(exprs))
                 exprs.append(self._resolve_expr(body, ctx).value)
             else:
-                fixed.append(render_template_value(self._resolve_expr(body, ctx)))
+                fixed.append(self._render(self._resolve_expr(body, ctx)))
 
         def finish(values: list) -> str:
             return self._check_len("".join(
-                p if isinstance(p, str) else render_template_value(values[p]) for p in fixed))
+                p if isinstance(p, str) else self._render(values[p]) for p in fixed))
 
         return DeferredValue(exprs, finish)
 

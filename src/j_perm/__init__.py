@@ -14,7 +14,7 @@ resolvers/       – ValueResolver impls (JSON Pointer, …)
 builder.py       – ``EngineBuilder``, ``Limits``, plugins, ``build_default_engine``
 """
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 
 # -- core ----------------------------------------------------------
 from .core import (
@@ -74,10 +74,10 @@ from .builder import (
     EngineBuilder,
     BuildContext,
     Plugin,
-    CorePlugin,
     build_default_engine,
     build_default_async_engine,
 )
+from .core_plugin import CorePlugin
 # -- handlers (grouped by logical system) --------------------------
 from .handlers import (
     # template
@@ -212,6 +212,7 @@ from .stages import (
 )
 # -- casters -----------------------------------------------------------
 from .casters import BUILTIN_CASTERS
+from .text_values import TextRenderer
 # -- construct groups --------------------------------------------------
 from .construct_groups import CONSTRUCT_GROUPS, select_constructs
 from .registries import ENTRY_POINT_GROUP, RegistryKind, discover_registry_kinds
@@ -400,5 +401,6 @@ __all__ = [
     "build_default_async_engine",
     # casters
     "BUILTIN_CASTERS",
+    "TextRenderer",
     # construct groups
 ]

@@ -124,12 +124,12 @@ def measure(call, *, probe: float, batch: float, max_repeats: int):
 # One-time costs: engine build, parse, compile (the deep-restructuring specs)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def setup_costs(repeats: int = 7) -> list:
+def setup_costs(repeats: int = 31) -> list:
     import jmespath.parser
     import jq
     import jsonata
     from j_perm import EngineBuilder, build_default_engine
-    from j_perm.text import parse_text
+    from j_perm.text import _parse_text_cached, parse_text
     from j_perm_jmespath import JmesPathPlugin
 
     eng = scenarios.ENGINE
@@ -143,8 +143,11 @@ def setup_costs(repeats: int = 7) -> list:
         ("j-perm: EngineBuilder(data='literal').build()", lambda: EngineBuilder(data="literal").build()),
         ("j-perm: EngineBuilder().use(JmesPathPlugin()).build()",
          lambda: EngineBuilder().use(JmesPathPlugin()).build()),
-        ("j-perm: parse_text(restructure text spec)", lambda: parse_text(scenarios.S4_TEXT)),
-        ("j-perm: parse_text(tiny text spec)", lambda: parse_text(scenarios.S6_TEXT)),
+        # parse_text caches by source: clear it so every call is a first parse
+        ("j-perm: parse_text(restructure text spec), uncached",
+         lambda: (_parse_text_cached.cache_clear(), parse_text(scenarios.S4_TEXT))),
+        ("j-perm: parse_text(tiny text spec), uncached",
+         lambda: (_parse_text_cached.cache_clear(), parse_text(scenarios.S6_TEXT))),
         ("j-perm: engine.compile(restructure JSON spec)", lambda: eng.compile(scenarios.S4_JSON)),
         ("j-perm: engine.compile(restructure text spec)", lambda: eng.compile(scenarios.S4_TEXT)),
         ("j-perm: engine.compile(tiny JSON spec)", lambda: eng.compile(scenarios.S6_JSON)),
@@ -156,10 +159,15 @@ def setup_costs(repeats: int = 7) -> list:
     for what, fn in cases:
         fn()
         times = []
-        for _ in range(repeats):
-            t0 = time.perf_counter()
-            fn()
-            times.append(time.perf_counter() - t0)
+        gc.collect()
+        gc.disable()             # as for the scenarios: no collection inside a timed call
+        try:
+            for _ in range(repeats):
+                t0 = time.perf_counter()
+                fn()
+                times.append(time.perf_counter() - t0)
+        finally:
+            gc.enable()
         rows.append({"what": what, "median_s": statistics.median(times), "min_s": min(times),
                      "repeats": repeats})
     return rows

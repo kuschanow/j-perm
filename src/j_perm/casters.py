@@ -8,15 +8,19 @@ Exports
 -------
 BUILTIN_CASTERS
     Dictionary mapping type names to caster functions.
-    Default types: int, float, bool, str.
+    Default types: int, float, bool, str.  ``str`` writes values the way
+    templates splice them; a ``CorePlugin`` with ``text_values`` /
+    ``text_containers`` uses its own renderer for it.
 
-Custom casters can be registered by passing a custom casters dict to
-``build_default_engine(casters=...)``.
+Custom casters are passed as ``CorePlugin(casters=...)`` or added with
+``builder.add_caster(name, fn)``.
 """
 
 from __future__ import annotations
 
 from typing import Any, Callable
+
+from .text_values import DEFAULT_RENDERER
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Built-in casters
@@ -47,5 +51,5 @@ BUILTIN_CASTERS: dict[str, Callable[[Any], Any]] = {
     "int": lambda x: int(x),
     "float": lambda x: float(x),
     "bool": _to_bool,
-    "str": lambda x: str(x),
+    "str": DEFAULT_RENDERER,   # replaced by the engine's text_values renderer
 }

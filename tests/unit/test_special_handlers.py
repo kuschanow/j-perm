@@ -2,6 +2,7 @@
 
 import pytest
 from j_perm import build_default_engine
+from j_perm import CorePlugin
 
 
 class TestRefHandler:
@@ -655,7 +656,7 @@ class TestCastHandler:
         def custom_upper(x):
             return str(x).upper()
 
-        engine = build_default_engine(casters={"upper": custom_upper})
+        engine = build_default_engine(core=CorePlugin(casters={"upper": custom_upper}))
 
         result = engine.apply(
             {"/result": {"$cast": {"value": "hello", "type": "upper"}}},

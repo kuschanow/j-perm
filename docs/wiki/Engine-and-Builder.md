@@ -1,13 +1,16 @@
 # Engine and Builder
 
-An `Engine` runs j-perm specs. You get one from `build_default_engine()` or, when you need plugins, limits or custom pieces, from an `EngineBuilder`: plugins register operations, constructs, namespaces and so on with the builder, and `.build()` (sync) or `.build_async()` assembles the engine. This page covers the builder API, the `Engine` entry points and `ExecutionContext`.
+An `Engine` runs j-perm specs. You get one from `build_default_engine()` or, when you need plugins, limits or custom pieces, from an `EngineBuilder`: plugins register operations, constructs, namespaces and so on with the builder, and `.build()` (sync) or `.build_async()` assembles the engine. This page covers the builder API, the core language plugin, the `Engine` entry points and `ExecutionContext`.
+
+The builder itself knows how to assemble an engine, not which language it runs. The j-perm language — its `$`-constructs, `${…}` templates, casters, text syntax and built-in operations — is a plugin, `CorePlugin`, installed by default. Its options are given to it, not to the builder.
 
 - [Quick start](#quick-start)
 - [EngineBuilder](#enginebuilder)
+- [The core language: `CorePlugin`](#the-core-language-coreplugin)
 - [Plugins and `.use()`](#plugins-and-use)
 - [Registration methods (`add_*`)](#registration-methods)
 - [BuildContext and factories](#buildcontext-and-factories)
-- [Choosing the constructs: `constructs=` and `CONSTRUCT_GROUPS`](#choosing-the-constructs)
+- [Choosing the constructs: `CorePlugin(constructs=…)` and `CONSTRUCT_GROUPS`](#choosing-the-constructs)
 - [Engine API](#engine-api)
 - [Engines without the builder](#engines-without-the-builder)
 - [ExecutionContext](#executioncontext)
@@ -22,7 +25,7 @@ engine.apply({"/greeting": "Hello, ${/name}!"}, source={"name": "Ada"}, dest={})
 # {'greeting': 'Hello, Ada!'}
 ```
 
-`build_default_engine(**kw)` is `EngineBuilder(**kw).build()`, and `build_default_async_engine(**kw)` is `EngineBuilder(**kw).build_async()`. They take the same keyword arguments as `EngineBuilder` (below).
+`build_default_engine(**kw)` is `EngineBuilder(**kw).build()`, and `build_default_async_engine(**kw)` is `EngineBuilder(**kw).build_async()`. They take the same keyword arguments as `EngineBuilder` (below): `build_default_engine(core=CorePlugin(text_values={None: "null"}))`.
 
 An engine keeps no per-run state: everything a run changes lives in its `ExecutionContext`. Build it once and reuse it for every run.
 
@@ -45,18 +48,17 @@ engine.apply({"/adults": "${?source.users[?age >= `18`].name}"},
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `limits` | `Limits()` | All resource limits in one immutable value, grouped (`run`, `ops`, and groups of plugins). See [Security-and-Limits](Security-and-Limits#limits). |
-| `casters` | built-ins (`int`, `float`, `bool`, `str`) | Base caster map for `${type:…}` and `$cast`. Plugins add more with `add_caster`. |
-| `core` | `True` | Install `CorePlugin` (every built-in operation and construct, the sandbox and namespace machinery). `False` gives a bare engine. |
-| `constructs` | `None` | Which `$`-constructs the core installs: `None` = all built-ins, a list of group / construct names / patterns = those built-ins, a `{"$name": fn}` mapping = exactly these handlers. See [below](#choosing-the-constructs). |
-| `text_syntax` | `True` | Register the text-syntax stage, so string steps are parsed. See [Text-Syntax](Text-Syntax). |
+| `limits` | `Limits()` | All resource limits in one immutable value, grouped (`run`, and groups of plugins such as the core's `ops`). See [Security-and-Limits](Security-and-Limits#limits). |
+| `core` | `True` | The language plugin installed first: `True` = `CorePlugin()` with its defaults, a plugin object = that one (`CorePlugin(…)` with options, or a language of your own), `False` / `None` = nothing, a bare engine. See [below](#the-core-language-coreplugin). |
 | `data` | `"expand"` | `"expand"`: data that looks like spec is evaluated too. `"literal"`: one pass, data is never interpreted. See [Evaluation-Modes](Evaluation-Modes). |
 | `trace_logging` | `False` | Log every main-pipeline step at `DEBUG` on the `j_perm` logger. See [Errors-and-Debugging](Errors-and-Debugging). |
 | `trace_repr_max` | `200` | Max characters per step in traces and in `exc.j_perm_stack`. `None` means no truncation. |
 
+An option of the language passed to the builder (`EngineBuilder(casters=…)`) raises `TypeError` that names the right place: `EngineBuilder(core=CorePlugin(casters=...))`.
+
 `.build()` returns a synchronous engine, and `.build_async()` returns its async twin from the **same** registrations (see [Async](Async)). One builder can produce both.
 
-Introspection: `builder.registered("op")` (any kind) or `builder.registered()` (all kinds) give the registered keys; `builder.ops` / `builder.constructs` are shortcuts, and `builder.plugins` lists the installed plugins in order. `CorePlugin` is always first unless `core=False`.
+Introspection: `builder.registered("op")` (any kind) or `builder.registered()` (all kinds) give the registered keys, `builder.entries("op")` the registrations themselves, and `builder.plugins` lists the installed plugins in order. The core plugin is always first unless `core=False`.
 
 `builder.copy()` returns an independent builder with the same registrations, settings, plugins and hooks. Keep a base builder and derive variants from it without touching the base:
 
@@ -66,6 +68,36 @@ no_loops = base.copy().remove_op("foreach").remove_op("while")
 "foreach" in base.registered("op"), "foreach" in no_loops.registered("op")
 # (True, False)
 ```
+
+## The core language: `CorePlugin`
+
+```python
+from j_perm import CorePlugin, EngineBuilder
+
+engine = EngineBuilder(core=CorePlugin(
+    constructs=["refs", "strings"],       # only these $-constructs
+    text_values={None: "null"},           # how None is written into strings
+)).build()
+engine.apply({"/a": "n=${/n}", "/b": {"$str_upper": "x"}}, source={"n": None}, dest={})
+# {'a': 'n=null', 'b': 'X'}
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `constructs` | `None` | Which `$`-constructs to install: `None` = all built-ins, a list of group / construct names / patterns = those built-ins, a `{"$name": fn}` mapping = exactly these handlers. See [below](#choosing-the-constructs). |
+| `casters` | built-ins (`int`, `float`, `bool`, `str`) | Caster map for `${type:…}` and `$cast`. Plugins add more with `add_caster`. |
+| `text_syntax` | `True` | Register the text-syntax stage, so string steps are parsed. See [Text-Syntax](Text-Syntax). |
+| `text_values` | `None` | Text of `None` / `True` / `False` when they become part of a string (splicing, `$concat`, `$str_join`, the `str` cast), e.g. `{None: "null", True: "yes"}`. Keys left out keep `"None"` / `"True"` / `"False"`. See [Templates](Templates#text-of-none-true-false-lists-and-dicts). |
+| `text_containers` | `"values"` | How lists and dicts are written there: `"values"` (Python-style, with `text_values` inside), `"json"`, `"python"` (`repr`). |
+
+What the core plugin installs, all through the same `add_*` methods a plugin uses:
+
+- the **registry kinds of the language**: `construct`, `caster`, `template_prefix`, `text_function` (so `add_construct` and the others exist only when it is installed);
+- the **value handlers** that evaluate `$`-constructs, `${…}` templates and containers, and the limit group **`ops`**;
+- every built-in **operation**, the JSON shorthand and text-syntax **stages**, `$literal`, `$sandbox`, the `namespace` operation, the sandbox **restriction kinds** and their groups;
+- a pointer **resolver** that follows `Limits(ops={"list_max_items": …})`.
+
+Without it (`EngineBuilder(core=False)`) the engine has the builder's own pieces only: the namespaces `source`, `dest`, `args`, `temp`, the `run` limits, and a value handler that returns every value as it is. That is the starting point for a language of your own.
 
 ## Plugins and `.use()`
 
@@ -93,17 +125,17 @@ The shipped plugins are [`JmesPathPlugin`](Plugin-JMESPath) (`j-perm-jmespath`) 
 
 ## Registration methods
 
-Everything the builder collects is a **registry kind**, and every kind has a pair of methods: `add_<kind>(…)` and `remove_<kind>(key)`. The core kinds are below; plugins add their own kinds the same way (see [Registry kinds](#registry-kinds)). The generic forms `add(kind, …)` and `remove(kind, key1, key2, …)` work for every kind. Removing a key that is not registered raises `KeyError`, so typos do not go unnoticed.
+Everything the builder collects is a **registry kind**, and every kind has a pair of methods: `add_<kind>(…)` and `remove_<kind>(key)`. The builder's own kinds and the kinds of the core language are below; plugins add their own kinds the same way (see [Registry kinds](#registry-kinds)). The generic forms `add(kind, …)` and `remove(kind, key1, key2, …)` work for every kind. Removing a key that is not registered raises `KeyError`, so typos do not go unnoticed.
 
 Every `add_*` / `remove_*` method returns the builder. Methods that take a component accept **either** a ready object **or** `factory=lambda bctx: …` (exactly one, or `TypeError`). The factory runs once per `build()` / `build_async()` call (see [BuildContext](#buildcontext-and-factories)).
+
+The builder's own kinds:
 
 | Method | Registers |
 |---|---|
 | `add_op(name, handler=None, *, factory=None, matcher=None, priority=10)` | A main-pipeline operation. `handler` is an `ActionHandler` / `AsyncActionHandler`. `matcher` defaults to `OpMatcher(name)`, which matches `{"op": name, …}`. |
-| `add_construct(key, fn=None, *, factory=None)` | A `$`-construct `fn(node, ctx) -> value` (`async def` on an async engine). `key` must start with `$`. |
-| `add_caster(name, fn)` | A type caster usable as `${name:/ptr}` and `{"$cast": {"value": …, "type": name}}`. |
-| `add_template_prefix(prefix, resolver, quotes=None)` | A `${<prefix>…}` template language: `resolver(body, ctx) -> value`. `quotes` are the characters of its quoted literals, where braces do not end the placeholder (default `"`, `'`, backtick). Prefixes that clash with built-in syntax (empty, starting with `/ = @ & ! _`, a caster name, or the start of a namespace or caster name) raise `ValueError`. |
-| `add_text_function(name, **fields)` / `add_text_function(TextFunction)` | A `name(…)` function of the text syntax, compiled to a construct. Casters are text functions automatically. `text_functions()` lists the table an engine will have. See [Extending](Extending#text-functions). |
+| `add_value_handler(name, handler=None, *, factory=None, matcher=None, matcher_factory=None, priority=0)` | A handler of the value pipeline: how a value is evaluated. The highest-priority handler whose matcher accepts a value handles it. Give `matcher`, or `matcher_factory=lambda bctx: …` when the matcher depends on other registrations (exactly one). The builder registers `"identity"` (priority -999, returns the value as it is); the core adds `"special"`, `"template"` and `"container"`. |
+| `add_component(name, component=None, *, factory=None)` | Replaces an engine component: `"resolver"` (reads and writes pointers; default `PointerResolver`) or `"processor"` (normalizes pointers; default `PointerProcessor`). |
 | `add_stage(name, processor=None, *, factory=None, matcher=None, priority=0)` | A main-pipeline stage: a `StageProcessor` that rewrites the step list before execution. The text-syntax stage has priority 1000. |
 | `add_pipeline(name, pipeline=None, *, factory=None)` | A named `Pipeline`, run with `engine.run_pipeline(name, …)`. |
 | `add_unescape_rule(name, fn, priority=0)` | A post-evaluation rule applied once to the final value in *expand* mode (the core's `$${` → `${` is one). |
@@ -111,10 +143,20 @@ Every `add_*` / `remove_*` method returns the builder. Methods that take a compo
 | `namespace_roles(*, default_read=None, default_write=None, input=None, result=None)` | Which namespace plays which role (names, not aliases). |
 | `add_restriction(restriction)` | A sandbox restriction type; its `.kind` is the key used in sandbox rules. See [Sandboxes](Sandboxes). |
 | `add_restriction_group(kind, group, members)` | Names a set of subjects of a name-based kind (`ops`: `loops` → `foreach`, `while`). Members may be `fnmatch` patterns. Adding to an existing group extends it. |
-| `add_limit_group(group)` | A group of limits of a plugin (`LimitGroup`), set by users as `Limits(<group>={…})` and read in factories from `bctx.limits.<group>`. See [Extending](Extending#limits-of-a-plugin). `limit_groups()` lists every group the engine will have. |
+| `add_limit_group(group)` | A group of limits of a plugin (`LimitGroup`), set by users as `Limits(<group>={…})` and read in factories from `bctx.limits.<group>`. See [Extending](Extending#limits-of-a-plugin). `limit_groups()` lists every group the engine will have. A group already declared differently raises `ValueError` (remove it first to replace it on purpose). |
 | `has_restriction(kind)` | `True` if a restriction type is registered so far. Plugins use it to add groups only when the core is present. |
-| `remove_op(name)`, `remove_construct(key)`, `remove_caster(name)`, `remove_template_prefix(prefix)`, `remove_stage(name)`, `remove_pipeline(name)`, `remove_unescape_rule(name)`, `remove_namespace(name)`, `remove_limit_group(name)`, `remove_text_function(name)`, `remove_restriction(kind)`, `remove_restriction_group(kind, group)` | Take out one registration. The text syntax is the stage `"parse_text"`; the JSON shorthands are the stages `"assert_shorthand"`, `"delete_shorthand"` and `"assign_shorthand"`. |
+| `remove_op(name)`, `remove_value_handler(name)`, `remove_component(name)`, `remove_stage(name)`, `remove_pipeline(name)`, `remove_unescape_rule(name)`, `remove_namespace(name)`, `remove_limit_group(name)`, `remove_restriction(kind)`, `remove_restriction_group(kind, group)` | Take out one registration. The text syntax is the stage `"parse_text"`; the JSON shorthands are the stages `"assert_shorthand"`, `"delete_shorthand"` and `"assign_shorthand"`. |
 | `on_build(hook)` | Calls `hook(engine, bctx)` after the engine is assembled. Use it for anything the other methods do not cover. |
+
+The kinds of the core language (they exist once `CorePlugin` is installed):
+
+| Method | Registers |
+|---|---|
+| `add_construct(key, fn=None, *, factory=None)` | A `$`-construct `fn(node, ctx) -> value` (`async def` on an async engine). `key` must start with `$`. |
+| `add_caster(name, fn)` | A type caster usable as `${name:/ptr}` and `{"$cast": {"value": …, "type": name}}`. |
+| `add_template_prefix(prefix, resolver, quotes=None)` | A `${<prefix>…}` template language: `resolver(body, ctx) -> value`. `quotes` are the characters of its quoted literals, where braces do not end the placeholder (default `"`, `'`, backtick). Prefixes that clash with built-in syntax (empty, starting with `/ = @ & ! _`, a caster name, or the start of a namespace or caster name) raise `ValueError`. |
+| `add_text_function(name, **fields)` / `add_text_function(TextFunction)` | A `name(…)` function of the text syntax, compiled to a construct. Casters are text functions automatically. `j_perm.core_plugin.text_functions(builder)` gives the table an engine will have. See [Extending](Extending#text-functions). |
+| `remove_construct(key)`, `remove_caster(name)`, `remove_template_prefix(prefix)`, `remove_text_function(name)` | Take out one registration. |
 
 ### Operations
 
@@ -233,7 +275,7 @@ colors
 # {'red': '#f00'}
 ```
 
-`RegistryKind(name, add=…, key=…, apply=…, doc=…)`: `add(builder, *args, **kwargs) -> (key, entry)` turns the arguments of `add_<name>` into a stored entry (default: `add_<name>(key, value)`); `key(*args)` turns the arguments of `remove_<name>` into the key when keys are composite (as for `restriction_group`).
+`RegistryKind(name, add=…, key=…, apply=…, claims=…, doc=…)`: `add(builder, *args, **kwargs) -> (key, entry)` turns the arguments of `add_<name>` into a stored entry (default: `add_<name>(key, value)`); `key(*args)` turns the arguments of `remove_<name>` into the key when keys are composite (as for `restriction_group`); `apply` may be left out when factories read the entries themselves (`bctx.entries(name)`), as the core does for constructs; `claims(entries)` returns the words the kind uses before a `:` (the core's casters and template prefixes), which no namespace may then take.
 
 A package can make its kinds available **just by being installed** — no `.use()` needed to get the methods — by declaring an entry point:
 
@@ -253,15 +295,15 @@ A factory receives a `BuildContext`:
 |---|---|
 | `is_async` | `True` inside `build_async()`. Return the async twin of your component. |
 | `limits` | The final `Limits`. Read your plugin's limits from here. |
-| `casters` | The merged caster map (built-ins plus `add_caster`). |
+| `entries(kind)` | The registrations of a kind at build time, e.g. `bctx.entries("caster")` (built-ins plus `add_caster`). `{}` for a kind nobody defined. |
 | `shared` | A scratch dict shared by every factory of one build. |
 | `once(key, make)` | Returns `shared[key]`, creating it with `make()` the first time. Use it to share one handler instance between several operations. The core does this for `set`, which `copy`, `serialize`, and similar operations reuse. |
 
-Use a factory whenever a component differs between sync and async engines, or depends on limits or casters. Register a plain object when it is the same in both modes.
+Use a factory whenever a component differs between sync and async engines, or depends on limits or on other registrations. Register a plain object when it is the same in both modes.
 
 ## Choosing the constructs
 
-`EngineBuilder(constructs=…)` (and `CorePlugin(constructs=…)`) chooses the `$`-constructs the core installs:
+`CorePlugin(constructs=…)` chooses the `$`-constructs the core installs:
 
 | Value | Installs |
 |---|---|
@@ -286,16 +328,16 @@ The groups are `j_perm.CONSTRUCT_GROUPS` (also in `j_perm.construct_groups`):
 The same names are the groups of the `constructs` kind in [sandbox](Sandboxes#built-in-groups) rules (`{"constructs": {"deny": ["regex"]}}`).
 
 ```python
-engine = EngineBuilder(constructs=["refs", "strings"]).build()
+engine = EngineBuilder(core=CorePlugin(constructs=["refs", "strings"])).build()
 engine.apply({"/a": {"$str_upper": "${/n}"}, "/b": {"$add": [1, 2]}},
              source={"n": "hi"}, dest={})
 # {'a': 'HI', 'b': {'$add': [1, 2]}}       ($add is not installed → plain data)
 
-EngineBuilder(constructs=["logik"])
+CorePlugin(constructs=["logik"]).install(EngineBuilder(core=False))
 # ValueError: constructs: 'logik' matches no built-in construct (groups: refs, eval, logic, math, strings, regex, collections)
 ```
 
-Selected built-ins are created by the builder, so they use its `limits` and get their async twins under `build_async()`. Handlers passed in a mapping are used exactly as given. `j_perm.select_constructs(names, available)` resolves a name list against a list of construct keys, the way the builder does. To remove a few constructs from an otherwise complete engine, `EngineBuilder().remove("construct", "$regex_match", …)` also works.
+Selected built-ins are created at build time, so they use the builder's `limits` and get their async twins under `build_async()`. Handlers passed in a mapping are used exactly as given. `j_perm.select_constructs(names, available)` resolves a name list against a list of construct keys, the way the builder does. To remove a few constructs from an otherwise complete engine, `EngineBuilder().remove("construct", "$regex_match", …)` also works.
 
 ## Engine API
 
@@ -394,6 +436,8 @@ A list spec is a list of **steps**. To process one list *value*, wrap it: `[[1, 
 | `guard(ctx, kind, subject)` | Raises `AccessDeniedError` if an active sandbox forbids the subject. Free when no sandbox is active. |
 
 ## Engines without the builder
+
+A middle ground first: `EngineBuilder(core=False)` gives an engine with no language at all — only the builder's namespaces, `run` limits and a value handler that returns values as they are — to which you `add_op` / `add_value_handler` exactly what you allow, with limits, sandboxes and plugins still working.
 
 `Engine` is a public class, and nothing requires the builder: you can assemble an engine from its parts when you want full control, for example a minimal engine with only the operations you allow. You then wire every piece yourself, and nothing the builder adds is there unless you add it — limits other than the `Engine` keywords, the value pipeline, namespaces, sandbox kinds, plugins.
 

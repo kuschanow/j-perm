@@ -10,6 +10,7 @@ import asyncio
 import pytest
 
 from j_perm import Limits, build_default_async_engine, build_default_engine
+from j_perm import CorePlugin
 from j_perm.handlers.function import JPermError
 from j_perm.errors import LimitRecursionError, LimitRuntimeError, LimitTimeoutError, LimitValueError  # noqa: F401
 
@@ -648,11 +649,11 @@ class TestAsyncConstructs:
 class TestBuilders:
     async def test_custom_specials_path(self):
         # An empty construct set still runs operations.
-        eng = build_default_async_engine(constructs={})
+        eng = build_default_async_engine(core=CorePlugin(constructs={}))
         assert await run(eng, {"op": "set", "path": "/x", "value": 1}) == {"x": 1}
 
     async def test_custom_casters(self):
-        eng = build_default_async_engine(casters={"int": int})
+        eng = build_default_async_engine(core=CorePlugin(casters={"int": int}))
         r = await eng.apply_async(spec={"op": "set", "path": "/x", "value": {"$cast": {"value": "5", "type": "int"}}},
                                   source={}, dest={})
         assert r == {"x": 5}

@@ -36,7 +36,7 @@ Results are shown as Python values. General rules:
 - **Expression or options?** A dict that contains a `$`-key, passed where an options dict is expected, is an *expression* and is used as the construct's main argument: `{"$sort": {"$ref": "/xs"}}` means `{"$sort": {"array": {"$ref": "/xs"}}}`. This works for the constructs whose main argument is `array` or `value` (`$sort`, `$unique`, `$min`, `$max`, `$flatten`, `$slice`, `$str_join`, `$round`); for the others (`$str_split`, `$regex_match` …) it is an error.
 - **The `$raw: true` flag.** Adding `"$raw": true` next to any construct returns its result as-is, without evaluating it further (see [`$raw`](#raw) and [Evaluation Modes](Evaluation-Modes)).
 - **Limits.** Constructs that can produce huge results are capped by fields of `Limits` (named in each entry); exceeding one raises a `LimitExceededError` subclass. See [Security and Limits](Security-and-Limits).
-- **Groups.** The constructs are grouped as `refs`, `eval`, `logic`, `math`, `strings`, `regex` and `collections` (`j_perm.CONSTRUCT_GROUPS`). The same names choose which built-ins an engine installs (`EngineBuilder(constructs=["refs", "logic"])`, see [Engine-and-Builder](Engine-and-Builder#choosing-the-constructs)) and allow or deny constructs in [Sandboxes](Sandboxes).
+- **Groups.** The constructs are grouped as `refs`, `eval`, `logic`, `math`, `strings`, `regex` and `collections` (`j_perm.CONSTRUCT_GROUPS`). The same names choose which built-ins an engine installs (`EngineBuilder(core=CorePlugin(constructs=["refs", "logic"]))`, see [Engine-and-Builder](Engine-and-Builder#choosing-the-constructs)) and allow or deny constructs in [Sandboxes](Sandboxes).
 
 In text syntax, operators (`+`, `==`, `and`, `??`, `? :` …) and function calls (`len(x)`, `split(s, ",")`) compile to these constructs; a call to an unknown name is a call of a user [function](Functions).
 
@@ -515,7 +515,7 @@ Text: `split(string, delimiter)`, `split(string, delimiter, maxsplit: n)`.
 <a id="str_join"></a>
 ### `$str_join`
 
-`{"$str_join": {"array": list, "separator": str}}` — join the elements; non-strings are rendered as in a `${…}` template (numbers as text, lists / dicts as JSON). Default separator `""`. Limit: `str_max_join_result` (result length).
+`{"$str_join": {"array": list, "separator": str}}` — join the elements; non-strings are rendered as in a `${…}` template (numbers as text; `None` / booleans / lists / dicts per the engine's [`text_values` / `text_containers`](Templates#text-of-none-true-false-lists-and-dicts)). Default separator `""`. Limit: `str_max_join_result` (result length).
 
 ```python
 engine.apply({"/r": {"$str_join": {"array": ["a", 1, True], "separator": "-"}}}, source={}, dest={})
@@ -613,7 +613,7 @@ Text: `contains(s, x)`, `startswith(s, x)`, `endswith(s, x)`. (The `in` operator
 <a id="concat"></a>
 ### `$concat`
 
-`{"$concat": [part, …]}` — join the parts into one string; strings are used as-is, other values are rendered as in a `${…}` template (`null`, `true`, numbers as text; lists / dicts as JSON). Limit: `str_max_join_result`.
+`{"$concat": [part, …]}` — join the parts into one string; strings are used as-is, other values are rendered as in a `${…}` template (by default `None`, `True`, numbers as text, lists / dicts as Python writes them; see [`text_values`](Templates#text-of-none-true-false-lists-and-dicts)). Limit: `str_max_join_result`.
 
 ```python
 engine.apply({"/r": {"$concat": ["id-", {"$ref": "/id"}, "-", None, "-", ["a"]]}}, source={"id": 42}, dest={})

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import pytest
 
+from j_perm.text import TextSyntaxError
+
 from j_perm import EngineBuilder, ExecutionContext, build_default_engine
 from j_perm.errors import AccessDeniedError, FATAL_ERRORS, NamespaceError, PathNotFoundError
 from j_perm.namespaces import Namespace, NamespaceTable
@@ -497,8 +499,9 @@ class TestValueForm:
         ("sandbox(1, 2) { }", "too many"),
     ])
     def test_text_errors(self, eng, text, match):
-        with pytest.raises(Exception, match=match):
+        with pytest.raises(TextSyntaxError, match=match) as info:
             run(eng, text)
+        assert info.value.lineno == 1     # located like every other text error
 
     def test_text_named_argument_after_a_space(self, eng):
         """``name:/x`` is a pointer; ``name: /x`` a named argument."""

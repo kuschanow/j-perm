@@ -2,6 +2,7 @@
 import pytest
 
 from j_perm import build_default_engine, build_default_async_engine
+from j_perm import CorePlugin
 from j_perm.text import parse_text
 
 
@@ -534,7 +535,7 @@ async def test_async_text():
 
 
 def test_text_syntax_disabled():
-    eng = build_default_engine(text_syntax=False)
+    eng = build_default_engine(core=CorePlugin(text_syntax=False))
     with pytest.raises(ValueError):
         eng.apply('/a = 1', source={}, dest={})
 

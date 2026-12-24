@@ -109,8 +109,8 @@ The wiki sources are kept in [`docs/wiki/`](docs/wiki) in this repository.
 ## Upgrading from 1.x
 
 2.0 is a breaking release: text syntax uses braces instead of indentation, JMESPath moved to the
-`j-perm-jmespath` plugin, engines are assembled with `EngineBuilder().use(...)`, and several
-semantics were tightened. See [Migration from 1.x](https://github.com/kuschanow/j-perm/wiki/Migration-from-1.x).
+`j-perm-jmespath` plugin, engines are assembled with `EngineBuilder().use(...)` (the options of
+the language go to `CorePlugin(...)`), and several semantics were tightened. See [Migration from 1.x](https://github.com/kuschanow/j-perm/wiki/Migration-from-1.x).
 
 ## How it was made
 

@@ -144,12 +144,12 @@ class TestConstructArguments:
             await eng.apply_async({"/r": {"$unique": {"arr": []}}}, source={}, dest={})
 
 
-def test_string_splicing_is_json_like(eng):
+def test_string_splicing_uses_python_text(eng):
     src = {"n": None, "t": True, "d": {"k": [1]}, "f": 1.5, "s": "x"}
     res = eng.apply({"/a": "${/n} ${/t} ${/d} ${/f} ${/s}",
                      "/b": {"$str_join": {"array": [None, False, [1], "s", 2], "separator": ","}}},
                     source=src, dest={})
-    assert res == {"a": 'null true {"k": [1]} 1.5 x', "b": "null,false,[1],s,2"}
+    assert res == {"a": "None True {'k': [1]} 1.5 x", "b": "None,False,[1],s,2"}
 
 
 class TestErrors:

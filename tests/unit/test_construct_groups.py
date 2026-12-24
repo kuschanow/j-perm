@@ -2,8 +2,9 @@
 import pytest
 
 from j_perm import CONSTRUCT_GROUPS, EngineBuilder, Limits, select_constructs
-from j_perm.builder import _builtin_construct_keys
-from j_perm.errors import AccessDeniedError
+from j_perm import CorePlugin
+from j_perm.core_plugin import _builtin_construct_keys
+from j_perm.errors import AccessDeniedError, LimitValueError
 
 
 def test_every_builtin_is_in_a_group():
@@ -23,21 +24,21 @@ def test_select_rejects_typos():
 
 
 def test_builder_with_selected_constructs():
-    eng = EngineBuilder(constructs=["refs", "logic"]).build()
+    eng = EngineBuilder(core=CorePlugin(constructs=["refs", "logic"])).build()
     assert eng.apply({"/r": {"$coalesce": [None, 2]}}, source={}, dest={}) == {"r": 2}
     out = eng.apply({"/r": {"$len": [1]}}, source={}, dest={})
     assert out == {"r": {"$len": [1]}}           # not installed: an ordinary dict
 
 
 async def test_selected_constructs_are_async_and_use_builder_limits():
-    eng = EngineBuilder(limits=Limits(ops={'pow_max_result': 10}), constructs=["math"]).build_async()
+    eng = EngineBuilder(limits=Limits(ops={'pow_max_result': 10}), core=CorePlugin(constructs=["math"])).build_async()
     assert await eng.apply_async({"/r": {"$add": [1, 2]}}, source={}, dest={}) == {"r": 3}
-    with pytest.raises(Exception, match="limit"):
+    with pytest.raises(LimitValueError, match="limit of 10"):
         await eng.apply_async({"/r": {"$pow": [10, 3]}}, source={}, dest={})
 
 
 def test_mapping_installs_exact_handlers():
-    eng = EngineBuilder(constructs={"$twice": lambda node, ctx: node["$twice"] * 2}).build()
+    eng = EngineBuilder(core=CorePlugin(constructs={"$twice": lambda node, ctx: node["$twice"] * 2})).build()
     assert eng.apply({"/r": {"$twice": 4}}, source={}, dest={}) == {"r": 8}
 
 

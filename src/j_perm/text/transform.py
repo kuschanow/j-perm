@@ -205,12 +205,12 @@ def sandbox_rules(pos, nm, form, with_value=False):
     pos = list(pos)
     value = pos.pop() if with_value and pos else None
     if with_value and value is None:
-        raise ValueError(f"{form}: missing the value to evaluate")
+        raise TextFunctionError(f"{form}: missing the value to evaluate")
     if pos and nm:
-        raise ValueError(f"{form}: give the rules either as kind: allow/deny(...) "
+        raise TextFunctionError(f"{form}: give the rules either as kind: allow/deny(...) "
                          f"arguments or as one expression, not both")
     if len(pos) > 1:
-        raise ValueError(f"{form}: too many positional arguments")
+        raise TextFunctionError(f"{form}: too many positional arguments")
     if pos:
         return pos[0], value
     rules = {}
@@ -241,6 +241,13 @@ def _flatten_list(node, list_name, item_name):
             out.append(ch[-1])
     rec(node)
     return out
+
+
+def _sandbox_stmt_rules(ch):
+    try:
+        return sandbox_rules(*_args(ch[2]), "sandbox(...) { }")[0]
+    except TextFunctionError as exc:
+        raise TransformError(str(exc), ch[0]) from None
 
 
 class TransformError(Exception):
@@ -522,8 +529,7 @@ _STMT = {
     "exitst": lambda ch: {"$exit": None},
     "execst": _exec, "execblk": _exec, "opfnst": _opfn, "callstmt": _callstmt,
     "literalst": lambda ch: {"$literal": xsuite(ch[1])},
-    "sandboxst": lambda ch: {"$sandbox": sandbox_rules(*_args(ch[2]), "sandbox(...) { }")[0],
-                             "do": xsuite(ch[4])},
+    "sandboxst": lambda ch: {"$sandbox": _sandbox_stmt_rules(ch), "do": xsuite(ch[4])},
     "jsonst": lambda ch: xv(ch[0]),
     "namespacest": lambda ch: {"op": "namespace", "name": tval(ch[1]),
                                **({"value": xv(ch[3])} if len(ch) == 4 else {})},

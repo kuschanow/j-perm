@@ -32,25 +32,50 @@ engine.apply([{"/x": 1}, {"/y": "${@:/x}"}, {"temp:/t": 2}, {"/z": "${temp:/t}"}
 | Template | Result |
 |---|---|
 | `"${/tags}"` (the whole string) | the value itself, with its type: `["a", "b"]` |
-| `"tags=${/tags}"` (part of a string) | a string. Non-string values are rendered as JSON. |
+| `"tags=${/tags}"` (part of a string) | a string: the value is written as text. |
 
-When splicing, strings are inserted as-is. `None`, booleans, lists and dicts are written as JSON (`null`, `true`, `["a", "b"]`, `{"name": "Ann"}`). Numbers use Python's `str()`.
+When splicing, strings are inserted as-is and numbers use Python's `str()`. `None`, `True` and `False` are written as `None`, `True` and `False`, lists and dicts as Python writes them:
 
 ```python
 engine.apply({"/tags": "${/tags}", "/line": "tags=${/tags}"}, source=src, dest={})
-# → {"tags": ["a", "b"], "line": 'tags=["a", "b"]'}
+# → {"tags": ["a", "b"], "line": "tags=['a', 'b']"}
 
 engine.apply({"/s": "${/none} ${/ok} ${/user} ${/price}"}, source=src, dest={})
-# → {"s": 'null true {"name": "Ann", "age": "42"} 2.5'}
+# → {"s": "None True {'name': 'Ann', 'age': '42'} 2.5"}
 ```
+
+The same text is used wherever a value becomes part of a string: `$concat`, `$str_join` and the `str` cast (`"${str:/none}"` → `"None"`, `str($(/none))` in text). A whole-string `"${/none}"` keeps the value itself (`None`); use `${str:…}` to get text.
+
+### Text of `None`, `True`, `False`, lists and dicts
+
+Two options of the core language choose that text, for the whole engine:
+
+```python
+from j_perm import CorePlugin, EngineBuilder
+
+engine = EngineBuilder(core=CorePlugin(text_values={None: "null", True: "yes", False: "no"})).build()
+engine.apply({"/s": "${/none} ${/ok} ${/tags}"}, source=src, dest={})
+# → {"s": "null yes ['a', 'b']"}
+```
+
+* `text_values` — any string for each of `None`, `True`, `False` (`{None: "_", True: "+"}`, `{None: ""}`, …). Keys left out keep `"None"` / `"True"` / `"False"`; other keys are an error (`1` is not `True` here).
+* `text_containers` — how lists and dicts are written:
+
+| `text_containers` | `[1, None, "a"]` with `text_values={None: "_"}` |
+|---|---|
+| `"values"` (default) | `[1, _, 'a']` — Python-style, with the `text_values` inside too |
+| `"json"` | `[1, null, "a"]` — JSON, whatever `text_values` says |
+| `"python"` | `[1, None, 'a']` — Python's `repr`, whatever `text_values` says |
+
+A `str` caster passed in `CorePlugin(casters=…)` or added with `add_caster("str", …)` replaces the built-in one, and then `${str:…}` follows that function instead.
 
 ### Missing paths
 
-A pointer that does not resolve gives `None`. Spliced into a string it shows up as `null`:
+A pointer that does not resolve gives `None`. Spliced into a string it is written as the text of `None` (`"None"` unless `text_values` says otherwise):
 
 ```python
 engine.apply({"/a": "${/missing}", "/b": "x-${/missing}-y"}, source={}, dest={})
-# → {"a": None, "b": "x-null-y"}
+# → {"a": None, "b": "x-None-y"}
 ```
 
 There is one exception: a missing pointer that contains a spaced operator — `${/age >= 18}`, `${&:/x + 1}`, `${/a and /b}`, `${/v ?? 0}` — was almost certainly meant as an expression, so it raises a `ValueError` that suggests `${= …}` instead of quietly giving `None`. A key that really contains such text (`{"a >= b": 5}`) is still read normally.

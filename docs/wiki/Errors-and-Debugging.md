@@ -217,7 +217,7 @@ j_perm.values DEBUG     '${/b}' → 5
 - **Read `e.j_perm_stack` first.** The innermost frame is the step that failed. For text specs it shows the op-dict the statement became.
 - **See what text turns into:** `from j_perm.text import parse_text; parse_text(src)` returns the op-dicts, and `parse_expr("$(/a) * 2")` parses one expression.
 - **Trace one run:** build a second engine with `trace_logging=True` and set the `j_perm` logger to `DEBUG`. Add `j_perm.values` to see how each value was computed.
-- **A construct seems ignored?** An unknown or removed `$`-key in a value is data, not an error. Check for leftover `{"$…": …}` in the result, and check `builder.constructs`.
+- **A construct seems ignored?** An unknown or removed `$`-key in a value is data, not an error. Check for leftover `{"$…": …}` in the result, and check `builder.registered("construct")`.
 - **A value is `null` unexpectedly?** `${/ptr}` gives `null` for a missing path. Switch to `{"$ref": "/ptr"}` to get a `PathNotFoundError` that names the missing segment.
 - **A default does not apply?** Defaults never cover `FATAL_ERRORS`. A sandbox denial or a limit is reported as such.
 - **Data evaluated unexpectedly** (a user string containing `${…}` changed)? The engine is in *expand* mode. See [Evaluation-Modes](Evaluation-Modes).
