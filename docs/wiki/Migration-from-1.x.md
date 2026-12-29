@@ -19,6 +19,9 @@ j-perm 2.0 keeps the JSON spec format, and most 1.x specs run unchanged. The bre
 | If your code… | Do this |
 |---|---|
 | passes limit keywords to `build_default_engine(...)` (`regex_timeout=`, `max_operations=`, `value_max_depth=`, …) | Move them into `limits=Limits(run={…}, ops={…})`: `max_operations`, `max_function_recursion_depth` and `value_max_depth` go to `run`, every other limit to `ops`. See [Security-and-Limits](Security-and-Limits#limits). |
+| copies data that holds templates or `$`-constructs (`{"op": "copy"}`, `{"/a": "/b"}`, text `/a <- /b`) and expects them evaluated | `copy` moves data unevaluated now, even in the default *expand* mode. Read with `$ref` instead — `{"/a": {"$ref": "/b"}}`, text `/a = $(/b)` — which is still re-processed in expand mode, or wrap it in `$expand`. See [Semantics that changed](#semantics-that-changed). |
+| deserializes text with templates / `$`-constructs and expects them evaluated | Evaluate the result explicitly: `{"/data": {"$expand": {"$ref": "@:/data"}}}` (text `/data = expand($(@:/data))`). |
+| has dicts keyed `$concat`, `$expand`, `$literal`, `$sandbox` or `$coalesce` meant as plain data | Wrap them in `{"$raw": …}`: these are constructs now. |
 | passes `specials=` / `casters=` / `jmes_options=` | `core=CorePlugin(constructs=...)` / `core=CorePlugin(casters=...)` / `.use(JmesPathPlugin(options=...))`. Options of the language belong to `CorePlugin`; passed to `EngineBuilder` they raise `TypeError` with this hint. |
 | imports `j_perm.factory` | Import from `j_perm` (the builder is `j_perm.builder`, the language `j_perm.core_plugin`). |
 | uses `${?…}` JMESPath templates | Install the `j-perm-jmespath` plugin, or rewrite as `${= …}` expressions. Without the plugin `${?…}` raises. |
@@ -26,7 +29,7 @@ j-perm 2.0 keeps the JSON spec format, and most 1.x specs run unchanged. The bre
 | uses `try` / `on_failure` to catch sandbox denials, limits or namespace errors | They are no longer caught (`FATAL_ERRORS`). Handle them in the host. |
 | uses `$return` or the error in `on_failure`, or relies on it writing to the caller's dest | `on_failure` now runs like an `except` inside the function. See [below](#functions-errors-and-strictness). |
 | calls a function as a step (`f()`, `{"$func": …}`) to get its value | Assign it: `/x = f()`. A step call discards the value. |
-| builds a pointer from a nested template, `${/a/${/k}}`, and expects the text | It now reads the pointer. Use `"/a/${/k}"` for the text. |
+| builds a pointer from a nested template, `${/a/${/k}}`, and expects the text | It now reads the pointer. For the text drop the outer `${…}`: `{"op": "set", "path": "/p", "value": "/a/${/k}"}`. (In the shorthand `{"/p": "/a/${/k}"}` a string starting with `/` is a pointer to copy from, so it gives the value there, in 1.x as well.) |
 | has extra or misspelled keys in core operations | Remove them: unknown keys raise `ValueError`. |
 | uses the text functions `lslice(…)` or `regex_*(pattern, string, …)` | `slice(…)` for lists and strings; `regex_*(string, pattern, …)`. |
 | splices a list or dict into a string to get JSON text, `"payload=${/obj}"` | It is written as Python text now (`{'k': None}`), as by `$str_join`. For JSON: `core=CorePlugin(text_containers="json")`, or `{"op": "serialize", …}` for one value. |
@@ -57,6 +60,9 @@ grep -rnE '\$\{[^}]*\$\{' .                                                   # 
 grep -rnE '"[^"]+\$\{[^}]+\}|\$\{[^}]+\}[^"]+"' .                                # values spliced into longer strings (lists/dicts: Python text now)
 grep -rnF '??' .                                                              # ?? is null-coalesce now
 grep -rnE 'install_sql|except \(?(ValueError|RuntimeError|RecursionError|TimeoutError)' .  # SQL wiring; catching limits
+grep -rnE '"op": *"copy"|<-|"/[^"]*": *"/' .                                  # copies (no longer evaluate templates / constructs in the data)
+grep -rnE 'deserialize' .                                                     # deserialized values are no longer evaluated
+grep -rnE '"\$(concat|expand|literal|sandbox|coalesce)"' .                    # $-names that became constructs
 grep -rnE '(_|&):/' .                                                         # writes through source / args pointers
 ```
 
@@ -176,24 +182,26 @@ Each row was checked by running the same input on 1.17 and 2.0.
 |---|---|---|
 | `??` in text, with `/a` = `0` / `""` / `false` | `$or`: `5` | null-coalesce `$coalesce`: `0` / `""` / `false` |
 | `??` with `/a` missing | `KeyError` | `5` |
-| `{"$coalesce": [...]}` | not a construct (copied as data) | first non-null value |
+| Dicts keyed `$coalesce`, `$concat`, `$expand`, `$literal`, `$sandbox` in a spec, `{"/r": {"$concat": ["a", "b"]}}` | not constructs: copied as data, `{"$concat": ["a", "b"]}` | constructs: `"ab"` (`$coalesce`: first non-null value). For the literal dict: `{"$raw": {…}}` |
+| `deserialize` of text that holds templates or `$`-constructs, `'{"a": {"$ref": "/n"}, "t": "${/n}"}'` with `/n` = 5 | the parsed value was processed again: `{"a": 5, "t": 5}` | kept as data: `{"a": {"$ref": "/n"}, "t": "${/n}"}`. To evaluate it: `{"$expand": {"$ref": "@:/data"}}` after the step |
 | `$unique`, `distinct` on dicts and lists | unhashable items always kept | compared by value (`[[1],[1],[2]]` → `[[1],[2]]`; key order ignored) |
 | `bool` caster (`${bool:/x}`, `$cast`) | `bool(int(x))`: `"false"` → `ValueError`, `"0"` → `False` | strings are parsed: `true`/`yes`/`on`/`1` → `True`, `false`/`no`/`off`/`0`/`""` → `False` (case-insensitive), any other string → `ValueError`; non-strings use `bool(x)` |
 | `{"$sort": {"$ref": "/a"}}` (and the other collection constructs) | `[]` | the argument is evaluated: sorted list |
 | Unknown key in an options dict, `{"$sort": {"in": […]}}` | silently `[]` | `ValueError: $sort: unknown key 'in' (allowed: array, key, reverse)` |
 | Writing or deleting through `_:/x` / `&:/x` | wrote to **dest** | `NamespaceError: namespace 'source' is read-only` |
+| `copy` and the pointer shorthand (`{"op": "copy", "from": "/b", "path": "/a"}`, `{"/a": "/b"}`, `{"/a[]": "/list"}`, text `/a <- /b`), source `{"name": "Ann", "b": {"greet": "${/name}", "obj": {"$ref": "/name"}}}` | the copied value was processed again: `{"greet": "Ann", "obj": "Ann"}` | copied as data, in both modes: `{"greet": "${/name}", "obj": {"$ref": "/name"}}`. `$ref` (`{"/a": {"$ref": "/b"}}`, text `$(/b)`) still re-processes in expand mode, as in 1.x. See [Evaluation-Modes](Evaluation-Modes). |
 | `${word:/x}` with an unknown namespace | `None` | `NamespaceError: unknown namespace 'word'` |
 | Function recursion | Python `RecursionError` at depth 100 | `LimitRecursionError` at depth 50 |
 | `$pow` / arithmetic limit violations | `ValueError` | `LimitValueError` |
 | Defaults and fallbacks (`$default`, `default`, `ignore_missing`) | could swallow any error | never swallow `FATAL_ERRORS` (sandbox denials, limits, namespace errors) |
-| Nested template `"${/user/${/key}}"` | the text `"/user/name"` | the value at `/user/name` |
+| Nested template `"${/user/${/key}}"` | the text `"/user/name"` (a bug: the outer `${…}` did not read) | the value at `/user/name` |
 | Text functions | `lslice(list, …)`, `slice(string, …)`; `regex_match(pattern, string)` … | `slice(x, …)` for strings and lists; `regex_match(string, pattern)` … (string first, like `replace`, `split`) |
 | A list or dict spliced into a template, `"data: ${/obj}"` | JSON: `data: {"k": null}` (while `$str_join` wrote Python text) | Python text, as every other way of writing a value into a string: `data: {'k': None}`. For the 1.x output: `CorePlugin(text_containers="json")`. `None` / `True` / `False` on their own are `None` / `True` / `False` in both. See [Templates](Templates#text-of-none-true-false-lists-and-dicts). |
 | `$pow` limits, `{"$pow": [1000, 3]}` | every result, the last one too, was checked against `pow_max_base` (1e6): `ValueError` | `pow_max_base` caps the bases (a result that becomes the next base included); the final result is capped by the new `pow_max_result` (1e15): `1000000000` |
 
 Namespaces with word prefixes (`dest:/`, `source:/`, …) are new in 2.0. A pointer that **starts** with `word:/` is now parsed as a namespace reference: in 1.x, `{"$ref": "foo:/x"}` read the key `"foo:"` of the source, in 2.0 it raises `NamespaceError: unknown namespace 'foo'`, and `${dest:/q}` reads the dest instead of returning `None`. Colons later in a pointer (`/a:b`) are unaffected. See [Pointers-and-Namespaces](Pointers-and-Namespaces).
 
-The default evaluation mode is still *expand* (values produced at run time are processed again, as in 1.x). The one-pass *literal* mode is new and opt-in. See [Evaluation-Modes](Evaluation-Modes).
+The default evaluation mode is still *expand* (values produced at run time are processed again, as in 1.x), with two exceptions: `copy` / the pointer shorthand and `deserialize` no longer evaluate what they produce (see the table above). Everything else — `$ref` and `$(…)`, templates, `$`-constructs (`$add`, `$map`, `$if`, `$default`, …), function arguments and results, loop variables read with `$ref` — still processes the values it reads, as in 1.x. The one-pass *literal* mode is new and opt-in. See [Evaluation-Modes](Evaluation-Modes).
 
 ## Functions, errors and strictness
 
@@ -286,7 +294,7 @@ These matter only if you wrote handlers, pipelines or drove contexts yourself.
 
 ## New in 2.0 (non-breaking)
 
-For orientation, the main additions, none of which changes existing specs:
+For orientation, the main additions. None of them changes existing specs, except that the new construct names (`$coalesce`, `$concat`, `$expand`, `$literal`, `$sandbox`) are evaluated where 1.x copied such dicts as data (see [Semantics that changed](#semantics-that-changed)):
 
 - `EngineBuilder`, `.use()` plugins, `Limits` / `Limits.strict()`.
 - Namespaces (`dest:/`, `source:/`, host namespaces via `apply(namespaces=…)`, `op: namespace`). See [Pointers-and-Namespaces](Pointers-and-Namespaces).

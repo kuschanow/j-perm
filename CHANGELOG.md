@@ -89,12 +89,20 @@ Step-by-step upgrade instructions: [Migration from 1.x](https://github.com/kusch
   suggesting `${= …}` instead of quietly giving `None`.
 - Bodies of template languages — `${= …}` and plugin prefixes such as `${? …}` — balance braces
   and skip quoted literals, so JMESPath multiselect hashes work: `${? users[].{n: name}}`.
-- Nested templates compose a pointer: `${/user/${/key}}` reads `/user/<value of /key>`.
+- Nested templates compose a pointer: `${/user/${/key}}` reads `/user/<value of /key>` (fixes 1.x,
+  which returned the pointer text `"/user/…"` instead of reading it).
 - `??` is a true null-coalesce (only `null` / missing falls through; `0 ?? 5` is `0`).
 - The `bool` caster understands `"true"`, `"false"`, `"yes"`, `"no"`, … and rejects other strings.
 - Evaluation modes: re-processing of computed values (expand) stays the default; one-pass
   literal evaluation is opt-in with `EngineBuilder(data="literal")` or a `$literal` / `literal { }`
   region.
+- `copy` and the pointer shorthand (`{"/a": "/b"}`, text `/a <- /b`) move data unevaluated in both
+  modes: templates and `$`-constructs inside the copied value are kept as they are (1.x processed
+  them again). Read with `$ref` / `$(…)` to have them evaluated in expand mode.
+- The result of `deserialize` is data: templates and `$`-constructs in the parsed text are not
+  evaluated (1.x processed them). Use `$expand` on the result to evaluate it.
+- `$coalesce`, `$concat`, `$expand`, `$literal` and `$sandbox` are constructs; 1.x copied dicts with
+  these keys as data. Wrap such a dict in `$raw` to keep it literal.
 
 ### Namespaces and sandboxes
 
