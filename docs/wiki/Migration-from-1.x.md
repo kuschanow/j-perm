@@ -19,6 +19,7 @@ j-perm 2.0 keeps the JSON spec format, and most 1.x specs run unchanged. The bre
 | If your code… | Do this |
 |---|---|
 | passes limit keywords to `build_default_engine(...)` (`regex_timeout=`, `max_operations=`, `value_max_depth=`, …) | Move them into `limits=Limits(run={…}, ops={…})`: `max_operations`, `max_function_recursion_depth` and `value_max_depth` go to `run`, every other limit to `ops`. See [Security-and-Limits](Security-and-Limits#limits). |
+| copies data that holds templates or `$`-constructs (`{"op": "copy"}`, `{"/a": "/b"}`, text `/a <- /b`) and expects them evaluated | `copy` moves data unevaluated now, even in the default *expand* mode. Read with `$ref` instead — `{"/a": {"$ref": "/b"}}`, text `/a = $(/b)` — which is still re-processed in expand mode, or wrap it in `$expand`. See [Semantics that changed](#semantics-that-changed). |
 | passes `specials=` / `casters=` / `jmes_options=` | `core=CorePlugin(constructs=...)` / `core=CorePlugin(casters=...)` / `.use(JmesPathPlugin(options=...))`. Options of the language belong to `CorePlugin`; passed to `EngineBuilder` they raise `TypeError` with this hint. |
 | imports `j_perm.factory` | Import from `j_perm` (the builder is `j_perm.builder`, the language `j_perm.core_plugin`). |
 | uses `${?…}` JMESPath templates | Install the `j-perm-jmespath` plugin, or rewrite as `${= …}` expressions. Without the plugin `${?…}` raises. |
@@ -57,6 +58,7 @@ grep -rnE '\$\{[^}]*\$\{' .                                                   # 
 grep -rnE '"[^"]+\$\{[^}]+\}|\$\{[^}]+\}[^"]+"' .                                # values spliced into longer strings (lists/dicts: Python text now)
 grep -rnF '??' .                                                              # ?? is null-coalesce now
 grep -rnE 'install_sql|except \(?(ValueError|RuntimeError|RecursionError|TimeoutError)' .  # SQL wiring; catching limits
+grep -rnE '"op": *"copy"|<-|"/[^"]*": *"/' .                                  # copies (no longer evaluate templates / constructs in the data)
 grep -rnE '(_|&):/' .                                                         # writes through source / args pointers
 ```
 
@@ -182,6 +184,7 @@ Each row was checked by running the same input on 1.17 and 2.0.
 | `{"$sort": {"$ref": "/a"}}` (and the other collection constructs) | `[]` | the argument is evaluated: sorted list |
 | Unknown key in an options dict, `{"$sort": {"in": […]}}` | silently `[]` | `ValueError: $sort: unknown key 'in' (allowed: array, key, reverse)` |
 | Writing or deleting through `_:/x` / `&:/x` | wrote to **dest** | `NamespaceError: namespace 'source' is read-only` |
+| `copy` and the pointer shorthand (`{"op": "copy", "from": "/b", "path": "/a"}`, `{"/a": "/b"}`, `{"/a[]": "/list"}`, text `/a <- /b`), source `{"name": "Ann", "b": {"greet": "${/name}", "obj": {"$ref": "/name"}}}` | the copied value was processed again: `{"greet": "Ann", "obj": "Ann"}` | copied as data, in both modes: `{"greet": "${/name}", "obj": {"$ref": "/name"}}`. `$ref` (`{"/a": {"$ref": "/b"}}`, text `$(/b)`) still re-processes in expand mode, as in 1.x. See [Evaluation-Modes](Evaluation-Modes). |
 | `${word:/x}` with an unknown namespace | `None` | `NamespaceError: unknown namespace 'word'` |
 | Function recursion | Python `RecursionError` at depth 100 | `LimitRecursionError` at depth 50 |
 | `$pow` / arithmetic limit violations | `ValueError` | `LimitValueError` |
@@ -193,7 +196,7 @@ Each row was checked by running the same input on 1.17 and 2.0.
 
 Namespaces with word prefixes (`dest:/`, `source:/`, …) are new in 2.0. A pointer that **starts** with `word:/` is now parsed as a namespace reference: in 1.x, `{"$ref": "foo:/x"}` read the key `"foo:"` of the source, in 2.0 it raises `NamespaceError: unknown namespace 'foo'`, and `${dest:/q}` reads the dest instead of returning `None`. Colons later in a pointer (`/a:b`) are unaffected. See [Pointers-and-Namespaces](Pointers-and-Namespaces).
 
-The default evaluation mode is still *expand* (values produced at run time are processed again, as in 1.x). The one-pass *literal* mode is new and opt-in. See [Evaluation-Modes](Evaluation-Modes).
+The default evaluation mode is still *expand* (values produced at run time are processed again, as in 1.x), with one exception: `copy` and the pointer shorthand no longer evaluate what they copy (see the table above). The one-pass *literal* mode is new and opt-in. See [Evaluation-Modes](Evaluation-Modes).
 
 ## Functions, errors and strictness
 

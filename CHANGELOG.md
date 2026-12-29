@@ -95,6 +95,9 @@ Step-by-step upgrade instructions: [Migration from 1.x](https://github.com/kusch
 - Evaluation modes: re-processing of computed values (expand) stays the default; one-pass
   literal evaluation is opt-in with `EngineBuilder(data="literal")` or a `$literal` / `literal { }`
   region.
+- `copy` and the pointer shorthand (`{"/a": "/b"}`, text `/a <- /b`) move data unevaluated in both
+  modes: templates and `$`-constructs inside the copied value are kept as they are (1.x processed
+  them again). Read with `$ref` / `$(…)` to have them evaluated in expand mode.
 
 ### Namespaces and sandboxes
 
