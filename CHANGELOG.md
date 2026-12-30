@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.1.0
+
+- **Strict missing paths:** with `CorePlugin(missing_paths="error")` reading a path that does not
+  exist raises `PathNotFoundError` everywhere the language is lenient by default: `${/path}` (gives
+  null), `{"/a": "/b"}` and `/a <- /b` (skipped), `foreach` over `in` (empty), and the `path`
+  conditions of `if` / `while` (false). The spec allows a missing path explicitly: `$default`,
+  `default`, `??`, `ignore_missing`, `$exists`, `exists: true`. Meant for access rules, where a typo
+  in `{"$not": "${/user/blockd}"}` would make the condition true. The default (`"null"`) is unchanged.
+  Operations of plugins can follow it with `ctx.engine.strict_paths`.
+- `parse_text(src, strict_copy=True)` compiles `<-` like `<-!`.
+
 ## 2.0.2
 
 - **Unknown constructs are errors.** A dict in a spec with a `$name` key but no installed construct

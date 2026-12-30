@@ -89,6 +89,7 @@ engine.apply({"/a": "n=${/n}", "/b": {"$str_upper": "x"}}, source={"n": None}, d
 | `text_syntax` | `True` | Register the text-syntax stage, so string steps are parsed. See [Text-Syntax](Text-Syntax). |
 | `text_values` | `None` | Text of `None` / `True` / `False` when they become part of a string (splicing, `$concat`, `$str_join`, the `str` cast), e.g. `{None: "null", True: "yes"}`. Keys left out keep `"None"` / `"True"` / `"False"`. See [Templates](Templates#text-of-none-true-false-lists-and-dicts). |
 | `text_containers` | `"values"` | How lists and dicts are written there: `"values"` (Python-style, with `text_values` inside), `"json"`, `"python"` (`repr`). |
+| `missing_paths` | `"null"` | `"error"`: reading a path that does not exist raises `PathNotFoundError` everywhere, unless the spec allows it. See [Strict missing paths](Pointers-and-Namespaces#strict-missing-paths). |
 
 What the core plugin installs, all through the same `add_*` methods a plugin uses:
 

@@ -289,6 +289,8 @@ class ForeachHandler(ActionHandler, Compound):
             except FATAL_ERRORS:
                 raise
             except Exception:
+                if ctx.engine.strict_paths and "default" not in step:
+                    raise
                 arr = default
 
         arr = self._normalize_array(arr, skip_empty)
@@ -332,6 +334,34 @@ class ForeachHandler(ActionHandler, Compound):
         return ctx.dest
 
 
+def _path_condition(step: Any, ctx: ExecutionContext) -> bool:
+    """The condition ``path`` (+ ``equals`` / ``exists``) of ``if`` and ``while``.
+
+    A missing path makes it false.  On an engine with ``strict_paths`` it is an
+    error, unless the condition asks for existence (``exists``); a pointer that
+    cannot be computed is an error either way there.
+    """
+    ptr = None
+    current, missing = None, False
+    try:
+        ptr = ctx.engine.process_value(step["path"], ctx)
+        current = ctx.engine.processor.get(ptr, ctx)
+    except FATAL_ERRORS:
+        raise
+    except Exception:
+        if ctx.engine.strict_paths and (
+                ptr is None or "equals" in step
+                or not ctx.engine.process_value(step.get("exists", False), ctx)):
+            raise
+        missing = True
+    if "equals" in step:
+        expected = ctx.engine.process_value(step["equals"], ctx)
+        return current == expected and not missing
+    if ctx.engine.process_value(step.get("exists", False), ctx):
+        return not missing
+    return bool(current) and not missing
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # while — loop with condition
 # ─────────────────────────────────────────────────────────────────────────────
@@ -368,22 +398,7 @@ class WhileHandler(ActionHandler, Compound):
         if "cond" in step:
             return bool(ctx.engine.process_value(step["cond"], ctx))
         if "path" in step:
-            try:
-                ptr = ctx.engine.process_value(step["path"], ctx)
-                current = ctx.engine.processor.get(ptr, ctx)
-                missing = False
-            except FATAL_ERRORS:
-                raise
-            except Exception:
-                current = None
-                missing = True
-            if "equals" in step:
-                expected = ctx.engine.process_value(step["equals"], ctx)
-                return current == expected and not missing
-            elif ctx.engine.process_value(step.get("exists", False), ctx):
-                return not missing
-            else:
-                return bool(current) and not missing
+            return _path_condition(step, ctx)
         raise ValueError("while operation requires 'cond' or 'path'")
 
     def execute(self, step: Any, ctx: ExecutionContext) -> Any:
@@ -461,22 +476,7 @@ class IfHandler(ActionHandler, Compound):
 
     def _eval_condition(self, step: Any, ctx: ExecutionContext) -> bool:
         if "path" in step:
-            try:
-                ptr = ctx.engine.process_value(step["path"], ctx)
-                current = ctx.engine.processor.get(ptr, ctx)
-                missing = False
-            except FATAL_ERRORS:
-                raise
-            except Exception:
-                current = None
-                missing = True
-            if "equals" in step:
-                expected = ctx.engine.process_value(step["equals"], ctx)
-                return current == expected and not missing
-            elif ctx.engine.process_value(step.get("exists", False), ctx):
-                return not missing
-            else:
-                return bool(current) and not missing
+            return _path_condition(step, ctx)
         raw_cond = ctx.engine.process_value(step.get("cond"), ctx)
         return bool(raw_cond)
 

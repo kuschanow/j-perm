@@ -263,6 +263,8 @@ class TransformError(Exception):
 
 #: the table of text functions of the parse in progress (set by parse_text)
 _FUNCTIONS: ContextVar = ContextVar("j_perm_text_functions", default=None)
+#: is ``<-`` as strict as ``<-!`` in the parse in progress (set by parse_text)
+_STRICT_COPY: ContextVar = ContextVar("j_perm_text_strict_copy", default=False)
 
 
 def _call(ch):
@@ -363,7 +365,8 @@ def _copy(ch):
     dst = tval(ch[0])
     src = tval(ch[2])
     strict = _is_term(ch[1], "<-!")
-    d = {"op": "copy", "from": src, "path": dst, "ignore_missing": not strict}
+    d = {"op": "copy", "from": src, "path": dst,
+         "ignore_missing": not (strict or _STRICT_COPY.get())}
     if len(ch) >= 5 and _is_term(ch[3], "??"):
         d["default"] = xv(ch[4])
     return d

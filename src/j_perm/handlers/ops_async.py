@@ -122,6 +122,8 @@ class AsyncForeachHandler(ForeachHandler, AsyncActionHandler):
             except FATAL_ERRORS:
                 raise
             except Exception:
+                if ctx.engine.strict_paths and "default" not in step:
+                    raise
                 arr = default
 
         arr = self._normalize_array(arr, skip_empty)
@@ -202,6 +204,34 @@ class AsyncForeachHandler(ForeachHandler, AsyncActionHandler):
         return ctx.dest
 
 
+async def _path_condition_async(step: Any, ctx: ExecutionContext) -> bool:
+    """The condition ``path`` (+ ``equals`` / ``exists``) of ``if`` and ``while``.
+
+    A missing path makes it false.  On an engine with ``strict_paths`` it is an
+    error, unless the condition asks for existence (``exists``); a pointer that
+    cannot be computed is an error either way there.
+    """
+    ptr = None
+    current, missing = None, False
+    try:
+        ptr = await ctx.engine.process_value_async(step["path"], ctx)
+        current = ctx.engine.processor.get(ptr, ctx)
+    except FATAL_ERRORS:
+        raise
+    except Exception:
+        if ctx.engine.strict_paths and (
+                ptr is None or "equals" in step
+                or not await ctx.engine.process_value_async(step.get("exists", False), ctx)):
+            raise
+        missing = True
+    if "equals" in step:
+        expected = await ctx.engine.process_value_async(step["equals"], ctx)
+        return current == expected and not missing
+    if await ctx.engine.process_value_async(step.get("exists", False), ctx):
+        return not missing
+    return bool(current) and not missing
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # while
 # ─────────────────────────────────────────────────────────────────────────────
@@ -213,22 +243,7 @@ class AsyncWhileHandler(WhileHandler, AsyncActionHandler):
         if "cond" in step:
             return bool(await ctx.engine.process_value_async(step["cond"], ctx))
         if "path" in step:
-            try:
-                ptr = await ctx.engine.process_value_async(step["path"], ctx)
-                current = ctx.engine.processor.get(ptr, ctx)
-                missing = False
-            except FATAL_ERRORS:
-                raise
-            except Exception:
-                current = None
-                missing = True
-            if "equals" in step:
-                expected = await ctx.engine.process_value_async(step["equals"], ctx)
-                return current == expected and not missing
-            elif await ctx.engine.process_value_async(step.get("exists", False), ctx):
-                return not missing
-            else:
-                return bool(current) and not missing
+            return await _path_condition_async(step, ctx)
         raise ValueError("while operation requires 'cond' or 'path'")
 
     async def execute(self, step: Any, ctx: ExecutionContext) -> Any:
@@ -284,22 +299,7 @@ class AsyncIfHandler(IfHandler, AsyncActionHandler):
 
     async def _eval_condition_async(self, step: Any, ctx: ExecutionContext) -> bool:
         if "path" in step:
-            try:
-                ptr = await ctx.engine.process_value_async(step["path"], ctx)
-                current = ctx.engine.processor.get(ptr, ctx)
-                missing = False
-            except FATAL_ERRORS:
-                raise
-            except Exception:
-                current = None
-                missing = True
-            if "equals" in step:
-                expected = await ctx.engine.process_value_async(step["equals"], ctx)
-                return current == expected and not missing
-            elif await ctx.engine.process_value_async(step.get("exists", False), ctx):
-                return not missing
-            else:
-                return bool(current) and not missing
+            return await _path_condition_async(step, ctx)
         raw_cond = await ctx.engine.process_value_async(step.get("cond"), ctx)
         return bool(raw_cond)
 

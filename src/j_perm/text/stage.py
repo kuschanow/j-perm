@@ -44,7 +44,8 @@ class ParseTextStage(StageProcessor):
         out: List[Any] = []
         for s in steps:
             if isinstance(s, str):
-                out.extend(parse_text(s, self.functions))
+                out.extend(parse_text(s, self.functions,
+                                      strict_copy=ctx.engine.strict_paths))
             else:
                 out.append(s)
         return out

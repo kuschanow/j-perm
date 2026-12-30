@@ -1658,6 +1658,9 @@ class Engine:
         self.resolver = resolver
         self.literal_data = literal_data
         """``True`` → values are evaluated in one pass (data is never interpreted)."""
+        self.strict_paths = False
+        """``True`` → reading a missing path is an error unless the spec allows it
+        (``CorePlugin(missing_paths="error")``)."""
         self.processor = processor
         self.main_pipeline = main_pipeline
         self.value_pipeline = value_pipeline
