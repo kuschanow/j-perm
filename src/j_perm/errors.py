@@ -33,6 +33,7 @@ __all__ = [
     "LimitRuntimeError",
     "LimitRecursionError",
     "LimitTimeoutError",
+    "RunTimeoutError",
 ]
 
 
@@ -102,7 +103,19 @@ class LimitRecursionError(LimitExceededError):
 
 
 class LimitTimeoutError(LimitExceededError):
-    """A time limit (regex timeout)."""
+    """A time limit (one regex call, a whole run)."""
+
+
+class RunTimeoutError(LimitTimeoutError):
+    """The run exceeded its time limit (``Limits(run={"timeout": …})`` or
+    ``apply(…, timeout=…)``).
+
+    Attributes: ``timeout`` (the limit, in seconds).
+    """
+
+    def __init__(self, timeout: float) -> None:
+        super().__init__(f"the run exceeded its time limit of {timeout}s")
+        self.timeout = timeout
 
 
 def python_stack_exhausted(depth: int) -> LimitRecursionError:

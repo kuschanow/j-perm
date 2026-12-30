@@ -162,7 +162,7 @@ A coroutine executor needs an async engine. On a sync engine the run fails with 
 | `Compound.execute_compiled` | `Compound.execute_compiled_async` |
 | `StageProcessor` / `Middleware` | `AsyncStageProcessor` / `AsyncMiddleware` |
 
-`apply_async`, `compile` and `make_context` take the same arguments as their sync counterparts (`namespaces=`, `policy=`).
+`apply_async`, `compile` and `make_context` take the same arguments as their sync counterparts (`namespaces=`, `policy=`, `timeout=`). With a time limit an `await` that lasts too long is cancelled and the run raises `RunTimeoutError`.
 
 ## Pitfalls
 

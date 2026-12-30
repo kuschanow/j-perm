@@ -26,7 +26,7 @@ raw_handler
 
 from __future__ import annotations
 
-from ..errors import FATAL_ERRORS, LimitValueError, LimitRecursionError, LimitTimeoutError
+from ..errors import FATAL_ERRORS, LimitValueError, LimitRecursionError, LimitTimeoutError, RunTimeoutError
 
 import copy
 import json as _json
@@ -39,7 +39,7 @@ import regex
 
 from .signals import RawValueSignal
 from ..text_values import DEFAULT_RENDERER
-from ..core import ExecutionContext
+from ..core import _DEADLINE_KEY, ExecutionContext
 
 _MISSING = object()
 
@@ -492,6 +492,18 @@ def _validate_regex_flags(key: str, flags: int, resolved_flags: int) -> None:
             f"Regex flags {flags} contain disallowed flags. "
             f"Allowed flags bitmask: {resolved_flags}"
         )
+
+
+def _timed_regex(ctx, timeout, compute):
+    """``compute(seconds)`` with *timeout*, or with what is left of the run."""
+    left = ctx.engine.time_left(ctx)
+    if left is None or timeout is not None and timeout <= left:
+        return compute(timeout)
+    ctx.engine.check_time(ctx)
+    try:
+        return compute(left)
+    except LimitTimeoutError:
+        raise RunTimeoutError(ctx.metadata[_DEADLINE_KEY][1]) from None
 
 
 def _regex_match_compute(key, pattern, string, flags, resolved_flags, timeout):
@@ -1767,7 +1779,8 @@ def make_regex_match_handler(
         pattern = ctx.engine.process_value(spec["pattern"], ctx)
         string = ctx.engine.process_value(spec.get("string", ""), ctx)
         flags = ctx.engine.process_value(spec.get("flags", 0), ctx)
-        return _regex_match_compute("$regex_match", pattern, string, flags, resolved_flags, timeout)
+        return _timed_regex(ctx, timeout, lambda seconds: _regex_match_compute(
+            "$regex_match", pattern, string, flags, resolved_flags, seconds))
 
     return regex_match_handler
 
@@ -1809,7 +1822,8 @@ def make_regex_search_handler(
         pattern = ctx.engine.process_value(spec["pattern"], ctx)
         string = ctx.engine.process_value(spec.get("string", ""), ctx)
         flags = ctx.engine.process_value(spec.get("flags", 0), ctx)
-        return _regex_search_compute("$regex_search", pattern, string, flags, resolved_flags, timeout)
+        return _timed_regex(ctx, timeout, lambda seconds: _regex_search_compute(
+            "$regex_search", pattern, string, flags, resolved_flags, seconds))
 
     return regex_search_handler
 
@@ -1852,8 +1866,8 @@ def make_regex_findall_handler(
         pattern = ctx.engine.process_value(spec["pattern"], ctx)
         string = ctx.engine.process_value(spec.get("string", ""), ctx)
         flags = ctx.engine.process_value(spec.get("flags", 0), ctx)
-        return _regex_findall_compute("$regex_findall", pattern, string, flags, resolved_flags,
-                                      timeout, max_matches)
+        return _timed_regex(ctx, timeout, lambda seconds: _regex_findall_compute(
+            "$regex_findall", pattern, string, flags, resolved_flags, seconds, max_matches))
 
     return regex_findall_handler
 
@@ -1901,8 +1915,8 @@ def make_regex_replace_handler(
         string = ctx.engine.process_value(spec.get("string", ""), ctx)
         count = ctx.engine.process_value(spec.get("count", 0), ctx)
         flags = ctx.engine.process_value(spec.get("flags", 0), ctx)
-        return _regex_replace_compute(
-            pattern, replacement, string, count, flags, resolved_flags, timeout, max_result_length)
+        return _timed_regex(ctx, timeout, lambda seconds: _regex_replace_compute(
+            pattern, replacement, string, count, flags, resolved_flags, seconds, max_result_length))
 
     return regex_replace_handler
 
@@ -1951,8 +1965,8 @@ def make_regex_groups_handler(
         string = ctx.engine.process_value(spec.get("string", ""), ctx)
         flags = ctx.engine.process_value(spec.get("flags", 0), ctx)
         named = bool(ctx.engine.process_value(spec.get("named", False), ctx))
-        return _regex_groups_compute(
-            "$regex_groups", pattern, string, flags, resolved_flags, timeout, named)
+        return _timed_regex(ctx, timeout, lambda seconds: _regex_groups_compute(
+            "$regex_groups", pattern, string, flags, resolved_flags, seconds, named))
 
     return regex_groups_handler
 

@@ -419,6 +419,7 @@ class WhileHandler(ActionHandler, Compound):
                     raise LimitRuntimeError(
                         f"While loop exceeded maximum iterations ({self._max_iterations})"
                     )
+                ctx.engine.check_time(ctx)   # the body may be empty
                 if not do_while and not self._eval_condition(step, ctx):
                     break
 

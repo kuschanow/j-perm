@@ -373,7 +373,8 @@ def _make_regex(key: str, compute: Callable[..., Any],
         pattern = await ctx.engine.process_value_async(spec["pattern"], ctx)
         string = await ctx.engine.process_value_async(spec.get("string", ""), ctx)
         flags = await ctx.engine.process_value_async(spec.get("flags", 0), ctx)
-        return compute(key, pattern, string, flags, resolved_flags, timeout)
+        return _c._timed_regex(ctx, timeout, lambda seconds: compute(
+            key, pattern, string, flags, resolved_flags, seconds))
     return handler
 
 
@@ -401,8 +402,8 @@ def make_regex_groups_handler(timeout: float = 2.0, allowed_flags: int | None = 
         string = await ctx.engine.process_value_async(spec.get("string", ""), ctx)
         flags = await ctx.engine.process_value_async(spec.get("flags", 0), ctx)
         named = bool(await ctx.engine.process_value_async(spec.get("named", False), ctx))
-        return _c._regex_groups_compute(
-            "$regex_groups", pattern, string, flags, resolved_flags, timeout, named)
+        return _c._timed_regex(ctx, timeout, lambda seconds: _c._regex_groups_compute(
+            "$regex_groups", pattern, string, flags, resolved_flags, seconds, named))
     return handler
 
 
@@ -412,8 +413,8 @@ async def _regex_replace_handler_impl(spec, ctx, resolved_flags, timeout, max_re
     string = await ctx.engine.process_value_async(spec.get("string", ""), ctx)
     count = await ctx.engine.process_value_async(spec.get("count", 0), ctx)
     flags = await ctx.engine.process_value_async(spec.get("flags", 0), ctx)
-    return _c._regex_replace_compute(pattern, replacement, string, count, flags, resolved_flags,
-                                     timeout, max_result_length)
+    return _c._timed_regex(ctx, timeout, lambda seconds: _c._regex_replace_compute(
+        pattern, replacement, string, count, flags, resolved_flags, seconds, max_result_length))
 
 
 def make_regex_replace_handler(timeout: float = 2.0, allowed_flags: int | None = None,

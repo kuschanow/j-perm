@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.2.0
+
+- **Time limit of a run:** `Limits(run={"timeout": 2.0})` for the engine and `apply(…, timeout=0.5)`
+  for one call (also `apply_async`, compiled specs and `make_context`); the smaller one counts.
+  Beyond it the run raises the new `RunTimeoutError`, a `LimitTimeoutError` that the spec cannot
+  catch. There is no limit by default, `Limits.strict()` included. The time is checked between steps
+  and values, a regex gets no more than the time left, and an async `await` is cancelled; one long
+  blocking call of Python code is not interrupted.
+- For handlers: `engine.time_left(ctx)` and `engine.check_time(ctx)`.
+
 ## 2.1.0
 
 - **Strict missing paths:** with `CorePlugin(missing_paths="error")` reading a path that does not

@@ -24,11 +24,13 @@ Execution flow (``Engine.apply`` entry point)::
 
 from __future__ import annotations
 
-from .errors import JPermError, LimitRuntimeError, LimitRecursionError
+from .errors import JPermError, LimitRuntimeError, LimitRecursionError, RunTimeoutError
 
+import asyncio
 import copy
 import inspect
 import logging
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from collections.abc import Mapping
@@ -951,6 +953,7 @@ class CompiledSpec:
             engine: Optional['Engine'] = None,
             namespaces: Optional[Mapping[str, Any]] = None,
             policy: Optional[Mapping[str, Any]] = None,
+            timeout: Optional[float] = None,
     ) -> Any:
         """Execute the compiled script with the given *source* and *dest*.
 
@@ -959,6 +962,7 @@ class CompiledSpec:
             dest:   Starting destination document (deep-copied before use).
             engine: Override the stored engine.  Required if the object was
                     unpickled without calling :meth:`attach_engine` first.
+            timeout: see :meth:`Engine.apply`.
 
         Returns:
             Deep copy of the final ``dest`` after execution.
@@ -969,7 +973,8 @@ class CompiledSpec:
                 "CompiledSpec has no engine attached. "
                 "Call attach_engine() or pass engine= to apply()."
             )
-        return eng.apply_compiled(self, source=source, dest=dest, namespaces=namespaces, policy=policy)
+        return eng.apply_compiled(self, source=source, dest=dest, namespaces=namespaces,
+                                  policy=policy, timeout=timeout)
 
     async def apply_async(
             self,
@@ -979,6 +984,7 @@ class CompiledSpec:
             engine: Optional['Engine'] = None,
             namespaces: Optional[Mapping[str, Any]] = None,
             policy: Optional[Mapping[str, Any]] = None,
+            timeout: Optional[float] = None,
     ) -> Any:
         """Async version of :meth:`apply`."""
         eng = engine or self._engine
@@ -987,7 +993,8 @@ class CompiledSpec:
                 "CompiledSpec has no engine attached. "
                 "Call attach_engine() or pass engine= to apply_async()."
             )
-        return await eng.apply_compiled_async(self, source=source, dest=dest, namespaces=namespaces, policy=policy)
+        return await eng.apply_compiled_async(self, source=source, dest=dest, namespaces=namespaces,
+                                        policy=policy, timeout=timeout)
 
     def attach_engine(self, engine: 'Engine') -> 'CompiledSpec':
         """Set the engine reference and return *self* for chaining."""
@@ -1110,6 +1117,37 @@ def _async_in_sync(handler: Any) -> TypeError:
         f"executor): build the engine with .build_async() and call apply_async()")
 
 
+#: metadata key: ``(deadline, timeout)`` of the run — monotonic clock, seconds.
+_DEADLINE_KEY = "_deadline"
+
+
+def _valid_timeout(timeout: Any) -> Optional[float]:
+    if timeout is None:
+        return None
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0:
+        raise ValueError(f"timeout must be a positive number of seconds or None, got {timeout!r}")
+    return timeout
+
+
+def _start_clock(ctx: ExecutionContext, timeout: Optional[float]) -> None:
+    if timeout is not None:
+        ctx.metadata[_DEADLINE_KEY] = (time.monotonic() + timeout, timeout)
+
+
+def _check_time(ctx: ExecutionContext) -> None:
+    """Raise :class:`RunTimeoutError` once the run is past its deadline.
+
+    The deadline is an immutable tuple in the metadata, so every copy made
+    during the run (values, functions, parallel branches) has the same one.
+    """
+    deadline = ctx.metadata.get(_DEADLINE_KEY)
+    if deadline is None:
+        # a context built by hand: the clock starts with its first step
+        _start_clock(ctx, getattr(ctx.engine, 'timeout', None))
+    elif time.monotonic() >= deadline[0]:
+        raise RunTimeoutError(deadline[1])
+
+
 def _count_operation(ctx: ExecutionContext) -> None:
     """Count one executed operation against ``engine.max_operations``.
 
@@ -1179,7 +1217,8 @@ class Pipeline:
         self.track_execution = track_execution
 
     def _before(self, step: Any, ctx: ExecutionContext) -> None:
-        """Per-handler checks: operation limit and sandbox."""
+        """Per-handler checks: time limit, operation limit and sandbox."""
+        _check_time(ctx)
         if self.count_operations:
             _count_operation(ctx)
         if self.guard_kind is not None and ctx.metadata.get("_policies"):
@@ -1643,6 +1682,7 @@ class Engine:
             unescape_rules: Optional[List[UnescapeRule]] = None,
             custom_functions: Optional[dict[str, Callable]] = None,
             max_operations: int = 1_000_000,
+            timeout: Optional[float] = None,
             max_function_recursion_depth: int = 50,
             trace_logging: bool = False,
             trace_repr_max: Optional[int] = 200,
@@ -1669,6 +1709,8 @@ class Engine:
             value_pipeline.builds = "value"
         self.value_max_depth = value_max_depth
         self.max_operations = max_operations
+        self.timeout = _valid_timeout(timeout)
+        """Seconds one run may take; ``None`` — no limit."""
         self.max_function_recursion_depth = max_function_recursion_depth
         self._pipelines = dict(pipelines) if pipelines else {}
         self._unescape_rules = sorted(unescape_rules or [], key=lambda r: r.priority, reverse=True)
@@ -1681,6 +1723,48 @@ class Engine:
         """
         for name, func in (custom_functions or {}).items():
             setattr(self, name, func)
+
+    # -- time limit ---------------------------------------------------------
+
+    def time_left(self, ctx: ExecutionContext) -> Optional[float]:
+        """Seconds left of the run (not below 0), ``None`` without a limit.
+
+        For handlers that start something long: pass it on as the timeout of a
+        query or a request.
+        """
+        deadline = ctx.metadata.get(_DEADLINE_KEY)
+        return None if deadline is None else max(0.0, deadline[0] - time.monotonic())
+
+    def check_time(self, ctx: ExecutionContext) -> None:
+        """Raise :class:`~j_perm.errors.RunTimeoutError` if the time of the run
+        is up.  Done before every step and value; a handler with a long loop of
+        its own can call it there."""
+        _check_time(ctx)
+
+    async def _within_time(self, work: Any, ctx: ExecutionContext) -> Any:
+        """Await *work*, cancelling it at the deadline of the run."""
+        if _DEADLINE_KEY not in ctx.metadata:
+            _start_clock(ctx, self.timeout)
+        left = self.time_left(ctx)
+        if left is None:
+            return await work
+        own: list = []       # a TimeoutError of the script is not ours
+
+        async def watched() -> Any:
+            try:
+                return await work
+            except asyncio.TimeoutError as exc:
+                own.append(exc)
+                raise
+
+        try:
+            return await asyncio.wait_for(watched(), left)
+        except asyncio.TimeoutError:
+            if own:
+                raise
+            raise RunTimeoutError(ctx.metadata[_DEADLINE_KEY][1]) from None
+        finally:
+            work.close()     # cancelled before it started: never awaited
 
     # -- sandbox ------------------------------------------------------------
 
@@ -1744,7 +1828,8 @@ class Engine:
 
     def apply_compiled(self, compiled: CompiledSpec, *, source: Any, dest: Any,
                        namespaces: Optional[Mapping[str, Any]] = None,
-                       policy: Optional[Mapping[str, Any]] = None) -> Any:
+                       policy: Optional[Mapping[str, Any]] = None,
+                       timeout: Optional[float] = None) -> Any:
         """Execute a :class:`CompiledSpec` with the given *source* and *dest*.
 
         Equivalent to :meth:`apply` but skips stage processing and matcher
@@ -1755,7 +1840,8 @@ class Engine:
         """
         from .handlers.signals import ExitSignal
 
-        ctx = self.make_context(source=source, dest=dest, namespaces=namespaces, policy=policy)
+        ctx = self.make_context(source=source, dest=dest, namespaces=namespaces,
+                                policy=policy, timeout=timeout)
         ctx.metadata[CATCHERS_KEY] = 0   # a failed run discards its document
         try:
             self.main_pipeline.run_compiled(compiled, ctx)
@@ -1765,24 +1851,28 @@ class Engine:
             if not isinstance(e, (PipelineSignal, ControlFlowSignal)):
                 _annotate_failure(e)
             raise
+        _check_time(ctx)     # the last step may have taken too long
         return self.result_of(ctx)
 
     async def apply_compiled_async(self, compiled: CompiledSpec, *, source: Any, dest: Any,
                                    namespaces: Optional[Mapping[str, Any]] = None,
-                                   policy: Optional[Mapping[str, Any]] = None) -> Any:
+                                   policy: Optional[Mapping[str, Any]] = None,
+                                   timeout: Optional[float] = None) -> Any:
         """Async version of :meth:`apply_compiled`."""
         from .handlers.signals import ExitSignal
 
-        ctx = self.make_context(source=source, dest=dest, namespaces=namespaces, policy=policy)
+        ctx = self.make_context(source=source, dest=dest, namespaces=namespaces,
+                                policy=policy, timeout=timeout)
         ctx.metadata[CATCHERS_KEY] = 0   # a failed run discards its document
         try:
-            await self.main_pipeline.run_compiled_async(compiled, ctx)
+            await self._within_time(self.main_pipeline.run_compiled_async(compiled, ctx), ctx)
         except ExitSignal:
             pass  # $exit — clean, error-free early termination
         except Exception as e:
             if not isinstance(e, (PipelineSignal, ControlFlowSignal)):
                 _annotate_failure(e)
             raise
+        _check_time(ctx)     # the last step may have taken too long
         return self.result_of(ctx)
 
     def apply_compiled_to_context(self, compiled: CompiledSpec, ctx: 'ExecutionContext') -> Any:
@@ -1827,7 +1917,7 @@ class Engine:
         """Async version of :meth:`run_compiled_in_context`."""
         from .handlers.signals import ExitSignal
         try:
-            return await self.apply_compiled_to_context_async(compiled, ctx)
+            return await self._within_time(self.apply_compiled_to_context_async(compiled, ctx), ctx)
         except ExitSignal:
             return copy.deepcopy(ctx.dest)  # $exit — clean, error-free finish
 
@@ -1835,7 +1925,8 @@ class Engine:
 
     def make_context(self, *, source: Any, dest: Any,
                      namespaces: Optional[Mapping[str, Any]] = None,
-                     policy: Optional[Mapping[str, Any]] = None) -> ExecutionContext:
+                     policy: Optional[Mapping[str, Any]] = None,
+                     timeout: Optional[float] = None) -> ExecutionContext:
         """A fresh run context (what :meth:`apply` uses).
 
         Args:
@@ -1847,9 +1938,13 @@ class Engine:
                         modified in place).
             policy:     an outermost sandbox for the whole run, same format
                         as ``$sandbox`` rules; the script cannot lift it.
+            timeout:    seconds the run may take, counted from this call.  It
+                        can only tighten the limit of the engine.
         """
         table = self.namespaces
         ctx = ExecutionContext(engine=self)
+        limits = [t for t in (self.timeout, _valid_timeout(timeout)) if t is not None]
+        _start_clock(ctx, min(limits, default=None))
         table.input.load(ctx, source)
         table.result.load(ctx, dest)
         for name, data in (namespaces or {}).items():
@@ -1875,12 +1970,18 @@ class Engine:
 
     def apply(self, spec: Any, *, source: Any, dest: Any,
               namespaces: Optional[Mapping[str, Any]] = None,
-              policy: Optional[Mapping[str, Any]] = None) -> Any:
+              policy: Optional[Mapping[str, Any]] = None,
+              timeout: Optional[float] = None) -> Any:
         """Execute a DSL script through *main_pipeline*.
 
         *source* is normalized (tuples → lists for JMESPath compatibility).
         *dest* is deep-copied before processing; the return value is another
         deep copy so the caller's original is never touched.
+
+        *timeout* (seconds) bounds the run together with the limit of the
+        engine, whichever is less; :class:`~j_perm.errors.RunTimeoutError`
+        beyond.  It is checked between steps and values: one long call of
+        Python code is not interrupted, the error comes when it returns.
 
         On an unhandled error the language-level call stack is attached to
         the exception (``exc.j_perm_stack`` and a traceback note) and logged
@@ -1888,7 +1989,8 @@ class Engine:
         """
         from .handlers.signals import ExitSignal
 
-        ctx = self.make_context(source=source, dest=dest, namespaces=namespaces, policy=policy)
+        ctx = self.make_context(source=source, dest=dest, namespaces=namespaces,
+                                policy=policy, timeout=timeout)
         ctx.metadata[CATCHERS_KEY] = 0   # a failed run discards its document
         try:
             self.main_pipeline.run(spec, ctx)
@@ -1898,15 +2000,18 @@ class Engine:
             if not isinstance(e, (PipelineSignal, ControlFlowSignal)):
                 _annotate_failure(e)
             raise
+        _check_time(ctx)     # the last step may have taken too long
         return self.result_of(ctx)
 
     async def apply_async(self, spec: Any, *, source: Any, dest: Any,
                           namespaces: Optional[Mapping[str, Any]] = None,
-                          policy: Optional[Mapping[str, Any]] = None) -> Any:
+                          policy: Optional[Mapping[str, Any]] = None,
+                          timeout: Optional[float] = None) -> Any:
         """Async version of apply().
 
         Execute a DSL script through *main_pipeline* asynchronously.
-        Supports async handlers, stages, and middlewares.
+        Supports async handlers, stages, and middlewares.  With a time limit
+        (see :meth:`apply`) an ``await`` that lasts too long is cancelled.
 
         On an unhandled error the language-level call stack is attached to
         the exception (``exc.j_perm_stack`` and a traceback note) and logged
@@ -1914,16 +2019,18 @@ class Engine:
         """
         from .handlers.signals import ExitSignal
 
-        ctx = self.make_context(source=source, dest=dest, namespaces=namespaces, policy=policy)
+        ctx = self.make_context(source=source, dest=dest, namespaces=namespaces,
+                                policy=policy, timeout=timeout)
         ctx.metadata[CATCHERS_KEY] = 0   # a failed run discards its document
         try:
-            await self.main_pipeline.run_async(spec, ctx)
+            await self._within_time(self.main_pipeline.run_async(spec, ctx), ctx)
         except ExitSignal:
             pass  # $exit — clean, error-free early termination
         except Exception as e:
             if not isinstance(e, (PipelineSignal, ControlFlowSignal)):
                 _annotate_failure(e)
             raise
+        _check_time(ctx)     # the last step may have taken too long
         return self.result_of(ctx)
 
     def run_body(self, spec: Any, ctx: ExecutionContext) -> Any:
@@ -1993,7 +2100,7 @@ class Engine:
         """Async version of :meth:`run_script_in_context`."""
         from .handlers.signals import ExitSignal
         try:
-            return await self.apply_to_context_async(spec, ctx)
+            return await self._within_time(self.apply_to_context_async(spec, ctx), ctx)
         except ExitSignal:
             return copy.deepcopy(ctx.dest)  # $exit — clean, error-free finish
 
