@@ -1,6 +1,7 @@
 """Construct groups: selecting built-ins and sandbox groups from one table."""
 import pytest
 
+from j_perm.errors import UnknownConstructError
 from j_perm import CONSTRUCT_GROUPS, EngineBuilder, Limits, select_constructs
 from j_perm import CorePlugin
 from j_perm.core_plugin import _builtin_construct_keys
@@ -26,8 +27,8 @@ def test_select_rejects_typos():
 def test_builder_with_selected_constructs():
     eng = EngineBuilder(core=CorePlugin(constructs=["refs", "logic"])).build()
     assert eng.apply({"/r": {"$coalesce": [None, 2]}}, source={}, dest={}) == {"r": 2}
-    out = eng.apply({"/r": {"$len": [1]}}, source={}, dest={})
-    assert out == {"r": {"$len": [1]}}           # not installed: an ordinary dict
+    with pytest.raises(UnknownConstructError, match=r"\$len"):      # not installed
+        eng.apply({"/r": {"$len": [1]}}, source={}, dest={})
 
 
 async def test_selected_constructs_are_async_and_use_builder_limits():

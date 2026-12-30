@@ -58,18 +58,18 @@ class TestBuildWritePipeline:
 
 
 class TestIsolation:
-    def test_sql_keys_inert_in_value_pipeline(self):
-        """$select outside op:sql is just a plain dict (no SQL meaning)."""
+    def test_sql_keys_unknown_in_value_pipeline(self):
+        """$select outside op:sql has no SQL meaning: an unknown construct."""
         engine = EngineBuilder().use(SqlPlugin(lambda sql, params: None)).build()
-        result = engine.apply({"/x": {"$select": {"columns": ["id"]}}}, source={}, dest={})
-        assert result == {"x": {"$select": {"columns": ["id"]}}}
+        with pytest.raises(ValueError, match=r"unknown construct '\$select'"):
+            engine.apply({"/x": {"$select": {"columns": ["id"]}}}, source={}, dest={})
 
-    def test_dml_keys_inert_in_value_pipeline(self):
-        """$insert outside a write op is just a plain dict (no SQL meaning)."""
+    def test_dml_keys_unknown_in_value_pipeline(self):
+        """$insert outside a write op has no SQL meaning: an unknown construct."""
         engine = EngineBuilder().use(SqlWritePlugin(lambda sql, params: None)).build()
         node = {"$insert": {"into": "t", "values": [[1]]}}
-        result = engine.apply({"/x": node}, source={}, dest={})
-        assert result == {"x": node}
+        with pytest.raises(ValueError, match=r"unknown construct '\$insert'"):
+            engine.apply({"/x": node}, source={}, dest={})
 
     def test_read_op_rejects_dml(self):
         """op: sql stays read-only — a DML tree is not a SQL construct there."""

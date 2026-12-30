@@ -17,10 +17,15 @@ RecursiveDescentHandler
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Collection, Mapping
 from typing import Any
 
-from ..core import ActionHandler, ActionMatcher, ExecutionContext
+from ..core import _DATA_KEY, ActionHandler, ActionMatcher, ExecutionContext
+from ..errors import UnknownConstructError
+
+#: a key that reads as a construct name (not ``${…}``, ``$$…`` or ``$5``)
+_CONSTRUCT_NAME = re.compile(r"\$[A-Za-z_][\w-]*")
 
 
 class ContainerMatcher(ActionMatcher):
@@ -53,18 +58,33 @@ class RecursiveDescentHandler(ActionHandler):
     * Dicts           → keys *and* values are processed.  If two keys
                         collide after substitution a ``KeyError`` is raised.
 
-    All inner calls use ``_unescape=False`` so that the ``$${`` → ``${``
-    unescape fires only once at the outermost ``process_value``.
+    Elements are evaluated with ``_embed=True``: escapes and frozen values are
+    left to the ``process_value`` call that evaluates the whole container.
+
+    With *constructs* (the installed construct names) a dict of the **spec**
+    that has a ``$name`` key is an :class:`UnknownConstructError`: a dict with
+    a known one never gets here.  Dicts that come from data are not checked.
     """
+
+    def __init__(self, constructs: Collection[str] | None = None) -> None:
+        self._constructs = constructs
+
+    def _check(self, step: Mapping, ctx: ExecutionContext) -> None:
+        if self._constructs is None or ctx.metadata.get(_DATA_KEY):
+            return
+        for key in step:
+            if isinstance(key, str) and _CONSTRUCT_NAME.fullmatch(key):
+                raise UnknownConstructError(key, self._constructs)
 
     def execute(self, step: Any, ctx: ExecutionContext) -> Any:
         if isinstance(step, (list, tuple)):
             return [
-                ctx.engine.process_value(item, ctx, _unescape=False)
+                ctx.engine.process_value(item, ctx, _embed=True)
                 for item in step
             ]
 
         if isinstance(step, Mapping):
+            self._check(step, ctx)
             out: dict[Any, Any] = {}
             for k, v in step.items():
                 new_key = (
@@ -73,7 +93,7 @@ class RecursiveDescentHandler(ActionHandler):
                 )
                 if new_key in out:
                     raise KeyError(f"duplicate key after substitution: {new_key!r}")
-                out[new_key] = ctx.engine.process_value(v, ctx, _unescape=False)
+                out[new_key] = ctx.engine.process_value(v, ctx, _embed=True)
             return out
 
         return step

@@ -277,7 +277,8 @@ def make_concat_handler(max_result_length: int = 10_000_000, renderer=None) -> A
     render = renderer if renderer is not None else DEFAULT_RENDERER
 
     async def concat_handler(node, ctx):
-        parts = await ctx.engine.process_value_async(node["$concat"], ctx, _unescape=False)
+        parts = ctx.engine.splice_final(
+            await ctx.engine.process_value_async(node["$concat"], ctx, _embed=True))
         return _c._concat_compute(parts, max_result_length, render)
     return concat_handler
 

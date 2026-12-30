@@ -152,7 +152,7 @@ The kinds of the core language (they exist once `CorePlugin` is installed):
 
 | Method | Registers |
 |---|---|
-| `add_construct(key, fn=None, *, factory=None)` | A `$`-construct `fn(node, ctx) -> value` (`async def` on an async engine). `key` must start with `$`. |
+| `add_construct(key, fn=None, *, factory=None, keys=None)` | A `$`-construct `fn(node, ctx) -> value` (`async def` on an async engine). `key` must start with `$`. `keys`: the companion keys it accepts; any other key next to it in a spec is an error (`None`: not checked). |
 | `add_caster(name, fn)` | A type caster usable as `${name:/ptr}` and `{"$cast": {"value": …, "type": name}}`. |
 | `add_template_prefix(prefix, resolver, quotes=None)` | A `${<prefix>…}` template language: `resolver(body, ctx) -> value`. `quotes` are the characters of its quoted literals, where braces do not end the placeholder (default `"`, `'`, backtick). Prefixes that clash with built-in syntax (empty, starting with `/ = @ & ! _`, a caster name, or the start of a namespace or caster name) raise `ValueError`. |
 | `add_text_function(name, **fields)` / `add_text_function(TextFunction)` | A `name(…)` function of the text syntax, compiled to a construct. Casters are text functions automatically. `j_perm.core_plugin.text_functions(builder)` gives the table an engine will have. See [Extending](Extending#text-functions). |
@@ -258,7 +258,7 @@ engine.apply({"op": "while", "cond": False, "do": []}, source={}, dest={})
 # UnknownStepError: unhandled step: {'op': 'while', 'cond': False, 'do': [0 items]}
 ```
 
-Removing a construct does not make its key an error. `{"$regex_replace": …}` is then plain data and passes through unchanged. A removed name can be registered again later (`add_construct("$regex_replace", my_fn)`).
+After a construct is removed, using its key in a spec raises `UnknownConstructError`. A removed name can be registered again later (`add_construct("$regex_replace", my_fn)`).
 
 ### Registry kinds
 
@@ -311,7 +311,7 @@ Use a factory whenever a component differs between sync and async engines, or de
 | an iterable of names, e.g. `["refs", "logic", "$str_*", "$len"]` | the built-ins they select: group names (below), construct names and `fnmatch` patterns may be mixed. A name that selects nothing raises `ValueError` (typo guard). |
 | a mapping `{"$name": fn}` | exactly these handlers, installed as is |
 
-`$func`, `$literal` and `$sandbox` are always added, because the engine needs them.
+`$func`, `$literal` and `$sandbox` are always added, because the engine needs them. Using a construct that is not installed raises [`UnknownConstructError`](Errors-and-Debugging#unknownconstructerror-an-unknown-name-in-a-value).
 
 The groups are `j_perm.CONSTRUCT_GROUPS` (also in `j_perm.construct_groups`):
 
@@ -329,9 +329,10 @@ The same names are the groups of the `constructs` kind in [sandbox](Sandboxes#bu
 
 ```python
 engine = EngineBuilder(core=CorePlugin(constructs=["refs", "strings"])).build()
-engine.apply({"/a": {"$str_upper": "${/n}"}, "/b": {"$add": [1, 2]}},
-             source={"n": "hi"}, dest={})
-# {'a': 'HI', 'b': {'$add': [1, 2]}}       ($add is not installed → plain data)
+engine.apply({"/a": {"$str_upper": "${/n}"}}, source={"n": "hi"}, dest={})
+# {'a': 'HI'}
+engine.apply({"/b": {"$add": [1, 2]}}, source={}, dest={})
+# UnknownConstructError: unknown construct '$add' …       ($add is not installed)
 
 CorePlugin(constructs=["logik"]).install(EngineBuilder(core=False))
 # ValueError: constructs: 'logik' matches no built-in construct (groups: refs, eval, logic, math, strings, regex, collections)

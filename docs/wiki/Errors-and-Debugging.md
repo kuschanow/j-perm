@@ -15,6 +15,7 @@ Everything j-perm raises on purpose derives from `JPermError`, and every concret
 Exception
 └── JPermError                         (j_perm.JPermError; also what $raise raises)
     ├── UnknownStepError               (+ ValueError)       no handler for a step
+    ├── UnknownConstructError          (+ ValueError)       unknown `$name` key in a value of the spec
     ├── TextSyntaxError                (+ SyntaxError)      text syntax does not parse
     ├── PathNotFoundError              (+ KeyError, IndexError)   a pointer does not resolve
     ├── NamespaceError                 (+ ValueError)       unknown / read-only / clashing namespace
@@ -53,7 +54,20 @@ engine.apply({"op": "foreech", "in": "/xs", "do": []}, source={}, dest={})
 # UnknownStepError: unhandled step: {'op': 'foreech', 'in': '/xs', 'do': [0 items]} (did you mean 'foreach'?)
 ```
 
-`e.step` is the offending step. A `$`-key in **value** position (`{"/x": {"$lenn": …}}`) is not an error: an unknown key there is plain data and is copied as is. Check results for leftover `$`-keys if a construct seems to do nothing.
+`e.step` is the offending step.
+
+### `UnknownConstructError`: an unknown `$name` in a value
+
+The same typo in **value** position. The dict has a `$name` key and no installed construct:
+
+```python
+engine.apply({"/x": {"$lenn": [1, 2]}}, source={}, dest={})
+# UnknownConstructError: unknown construct '$lenn' (did you mean '$len'?); if it is data, wrap the dict: {"$raw": {"$lenn": …}}
+```
+
+`e.key` is the unknown key. The construct may also be one this engine does not install (`CorePlugin(constructs=[…])`, `remove_construct`, a missing plugin).
+
+Only the **spec** is checked. Documents with keys such as `$oid` or `$schema` are read, copied and passed around freely, so a typo inside a template stored in data is not reported. The exception is `$expand`, which evaluates data as spec on purpose. Keys that are not names (`${/key}`, `$${x}`, `$5`) are not affected. To write such a dict in a spec, wrap it in [`$raw`](Constructs#raw): `{"$raw": {"$oid": "abc"}}`.
 
 ### `TextSyntaxError`: text does not parse
 

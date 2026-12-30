@@ -14,7 +14,7 @@ resolvers/       – ValueResolver impls (JSON Pointer, …)
 builder.py       – ``EngineBuilder``, ``Limits``, plugins, ``build_default_engine``
 """
 
-__version__ = "2.0.1"
+__version__ = "2.0.2"
 
 # -- core ----------------------------------------------------------
 from .core import (
@@ -54,6 +54,7 @@ from .errors import (
     LimitRecursionError,
     LimitTimeoutError,
     NamespaceError,
+    UnknownConstructError,
     AccessDeniedError,
     FATAL_ERRORS,
 )
@@ -367,6 +368,7 @@ __all__ = [
     "discover_registry_kinds",
     "select_constructs",
     "NamespaceError",
+    "UnknownConstructError",
     "AccessDeniedError",
     "FATAL_ERRORS",
     "Namespace",

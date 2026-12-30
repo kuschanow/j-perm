@@ -15,7 +15,7 @@ from ..errors import FATAL_ERRORS, LimitRecursionError, python_stack_exhausted
 import inspect
 from typing import Any
 
-from ..core import AsyncActionHandler, catching, CompiledSpec, ExecutionContext
+from ..core import AsyncActionHandler, catching, data_args, CompiledSpec, ExecutionContext
 from .function import CALLERS_KEY, _STEP_KEEP, _caller, _context_args, _error_args, DefHandler, CallHandler, RaiseHandler, ReturnHandler, JPermError
 from .signals import ReturnSignal, ExitSignal
 
@@ -109,7 +109,8 @@ class AsyncCallHandler(CallHandler, AsyncActionHandler):
             raise ValueError(f"Function '{function_name}' is not defined.")
         ctx.engine.guard(ctx, "functions", function_name)
 
-        args = [await ctx.engine.process_value_async(arg, ctx) for arg in raw_args]
+        args_ctx = data_args(ctx)
+        args = [await ctx.engine.process_value_async(arg, args_ctx) for arg in raw_args]
 
         call_stack = ctx.metadata.get('_function_call_stack', [])
         call_stack.append(function_name)

@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.0.2
+
+- **Unknown constructs are errors.** A dict in a spec with a `$name` key but no installed construct
+  raises the new `UnknownConstructError` (a `ValueError`) with a "did you mean" hint, like an
+  unknown `op` already did. It used to be copied as data, so a typo in a condition
+  (`{"$egq": [1, 2]}`) was silently true. Write such data as `{"$raw": {"$oid": "abc"}}`.
+  Only the spec is checked: documents with `$oid`, `$schema`, … are read as before (`$expand`,
+  which evaluates data as spec, does check it).
+- **Unknown keys next to a construct are errors**: `{"$ref": "/a", "$defualt": 1}` raises
+  `ValueError: $ref: unknown key '$defualt' next to it (allowed: $default, $raw)`; such keys were
+  ignored. The allowed keys are in `j_perm.core_plugin.CORE_CONSTRUCT_KEYS`. Constructs of plugins
+  opt in with `add_construct(…, keys=[…])`. Constructs found in data are not checked.
+- **`$raw`, `$literal` and `$sandbox` values are final everywhere.** In *expand* mode such a value
+  could still be evaluated with what surrounds it: `$raw` inside a dict or list
+  (`{"m": {"$raw": "${/n}"}}` gave the value of `/n`), all three as an argument of a construct
+  (`{"$if": true, "$then": {"$raw": "${/n}"}}`). Now they are kept. Values written to a document or
+  passed to a function are data, as before.
+- Fixed: `$literal` / `$sandbox` values used in a mixed string (`"a ${= literal($(/x))}"`), in
+  `$concat` or as the pointer of `$ref` / `$exists` / `$select` leaked an internal wrapper
+  (`"a FrozenValue('…')"`, `TypeError`).
+
 ## 2.0.1
 
 - **The builder no longer knows the language.** `EngineBuilder` assembles engines from

@@ -273,7 +273,7 @@ class TestNamespaceModel:
         assert res == {"a": 1, "b": 2} and seen == [{"a": 1}]
 
     def test_eval_has_its_own_dest(self, eng):
-        spec = [{"/a": 1}, {"/r": {"$eval": [{"/x": "${dest:/a}"}], "$default": 0}},
+        spec = [{"/a": 1}, {"/r": {"$eval": [{"/x": "${dest:/a}"}]}},
                 {"/s": {"$eval": [{"/y": 5}, {"/z": "${@:/y}"}], "$select": "/z"}}]
         res = run(eng, spec)
         assert res["r"] == {"x": None} and res["s"] == 5

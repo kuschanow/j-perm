@@ -1463,7 +1463,8 @@ def make_concat_handler(
     def concat_handler(node: Mapping[str, Any], ctx: ExecutionContext) -> Any:
         # no unescape here: ``$${`` in literal parts must stay escaped until the
         # outermost process_value, or the joined string would be re-templated.
-        parts = ctx.engine.process_value(node["$concat"], ctx, _unescape=False)
+        parts = ctx.engine.splice_final(
+            ctx.engine.process_value(node["$concat"], ctx, _embed=True))
         return _concat_compute(parts, max_result_length, render)
 
     return concat_handler

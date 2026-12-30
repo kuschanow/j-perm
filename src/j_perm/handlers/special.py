@@ -18,10 +18,10 @@ SpecialResolveHandler
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, Callable
 
-from ..core import ActionHandler, ActionMatcher, ExecutionContext
+from ..core import _DATA_KEY, ActionHandler, ActionMatcher, ExecutionContext
 
 # -- type alias ---------------------------------------------------------
 
@@ -59,10 +59,16 @@ class SpecialResolveHandler(ActionHandler):
     Should never return *step* unchanged in normal operation — if it does,
     it means ``SpecialMatcher`` let through a dict that has no handler,
     which is a wiring bug.
+
+    *node_keys* maps a construct to the keys allowed next to it (itself and the
+    ``$raw`` flag always are); any other key in the **spec** is an error.
+    Constructs without an entry, and dicts that come from data, are not checked.
     """
 
     def __init__(self, specials: Mapping[str, SpecialFn] | None = None, *,
-                 guard_kind: str | None = "constructs") -> None:
+                 guard_kind: str | None = "constructs",
+                 node_keys: Mapping[str, Collection[str]] | None = None) -> None:
+        self._node_keys = node_keys or {}
         self._specials: dict[str, SpecialFn] = dict(specials) if specials else {}
         #: sandbox kind the dispatched key is reported under (``None``: none)
         self.guard_kind = guard_kind
@@ -71,9 +77,21 @@ class SpecialResolveHandler(ActionHandler):
         if self.guard_kind is not None:
             ctx.engine.guard(ctx, self.guard_kind, key)
 
+    def _check_keys(self, key: str, node: Mapping[str, Any], ctx: ExecutionContext) -> None:
+        if len(node) == 1:
+            return
+        allowed = self._node_keys.get(key)
+        if allowed is None or ctx.metadata.get(_DATA_KEY):
+            return
+        for k in node:
+            if k != key and k != "$raw" and k not in allowed:
+                raise ValueError(f"{key}: unknown key {k!r} next to it "
+                                 f"(allowed: {', '.join(sorted({*allowed, '$raw'}))})")
+
     def execute(self, step: Any, ctx: ExecutionContext) -> Any:
         for key, fn in self._specials.items():
             if key in step:
+                self._check_keys(key, step, ctx)
                 self._guard(key, ctx)
                 result = fn(step, ctx)
                 if step.get("$raw") is True:

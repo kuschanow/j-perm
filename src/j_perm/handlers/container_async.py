@@ -19,11 +19,12 @@ class AsyncRecursiveDescentHandler(RecursiveDescentHandler, AsyncActionHandler):
     async def execute(self, step: Any, ctx: ExecutionContext) -> Any:
         if isinstance(step, (list, tuple)):
             return [
-                await ctx.engine.process_value_async(item, ctx, _unescape=False)
+                await ctx.engine.process_value_async(item, ctx, _embed=True)
                 for item in step
             ]
 
         if isinstance(step, Mapping):
+            self._check(step, ctx)
             out: dict[Any, Any] = {}
             for k, v in step.items():
                 new_key = (
@@ -32,7 +33,7 @@ class AsyncRecursiveDescentHandler(RecursiveDescentHandler, AsyncActionHandler):
                 )
                 if new_key in out:
                     raise KeyError(f"duplicate key after substitution: {new_key!r}")
-                out[new_key] = await ctx.engine.process_value_async(v, ctx, _unescape=False)
+                out[new_key] = await ctx.engine.process_value_async(v, ctx, _embed=True)
             return out
 
         return step
