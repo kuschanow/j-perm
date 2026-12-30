@@ -265,6 +265,7 @@ _F = LimitField
 RUN_LIMITS = LimitGroup("run", {
     "max_operations": _F(1_000_000, 10_000,
                         "executed steps per run, functions and parallel branches included"),
+    "timeout": _F(None, doc="seconds one run may take (None: no limit)"),
     "max_function_recursion_depth": _F(50, 20, "nested function calls"),
     "value_max_depth": _F(50, 20, "rounds of re-evaluation of one value (expand mode)"),
 }, doc="limits of a whole run")

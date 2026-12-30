@@ -25,6 +25,7 @@ Exception
         ├── LimitRuntimeError                               max_operations, loop iterations
         ├── LimitRecursionError                             function depth, value_max_depth
         └── LimitTimeoutError                               regex timeout
+            └── RunTimeoutError                             time limit of the run
 ```
 
 Limit errors are a branch of their own (no built-in base), so they never pass for bad input in an `except ValueError`.

@@ -346,14 +346,15 @@ Selected built-ins are created at build time, so they use the builder's `limits`
 ### Running a spec
 
 ```python
-engine.apply(spec, *, source, dest, namespaces=None, policy=None)            # -> result
-await engine.apply_async(spec, *, source, dest, namespaces=None, policy=None)
+engine.apply(spec, *, source, dest, namespaces=None, policy=None, timeout=None)   # -> result
+await engine.apply_async(spec, *, source, dest, namespaces=None, policy=None, timeout=None)
 ```
 
 - `source` is the input document. It is normalized (tuples become lists, which rebuilds its containers) and is read-only for scripts.
 - `dest` is the starting document. It is deep-copied, and the return value is another deep copy, so neither of your objects is touched.
 - `namespaces` holds data for host namespaces declared with `add_namespace`, passed by reference: `{"secrets": {...}}`. Giving data for `source`/`dest` here, or for an unknown name, raises `NamespaceError`.
 - `policy` is an outermost sandbox for the whole run, in `$sandbox` rule format. The script cannot lift it. See [Sandboxes](Sandboxes).
+- `timeout` is the number of seconds the run may take (`RunTimeoutError` beyond). It can only tighten `Limits(run={'timeout': …})` of the engine. See [Security and Limits](Security-and-Limits#what-each-limit-protects-against).
 - `$exit` ends the run cleanly, and the document built so far is returned.
 - A failing run re-raises the original exception with `exc.j_perm_stack` attached. See [Errors-and-Debugging](Errors-and-Debugging).
 
@@ -365,7 +366,8 @@ await engine.apply_async(spec, *, source, dest, namespaces=None, policy=None)
 
 | Method | What it does |
 |---|---|
-| `make_context(*, source, dest, namespaces=None, policy=None)` | A fresh run context, exactly what `apply` uses. |
+| `make_context(*, source, dest, namespaces=None, policy=None, timeout=None)` | A fresh run context, exactly what `apply` uses. The time limit counts from this call. |
+| `time_left(ctx)` / `check_time(ctx)` | Seconds left of the run (`None` without a limit) / raise `RunTimeoutError` if there are none. |
 | `result_of(ctx)` | Deep copy of the `result` namespace root (`dest` by default). |
 | `run_script_in_context(spec, ctx)` / `…_async` | Runs a whole script in `ctx`. `$exit` is a clean finish. Returns a deep copy of `ctx.dest`. |
 | `apply_to_context(spec, ctx)` / `…_async` | Same, but **propagates** `$exit` as `ExitSignal`. It is the runner for nested bodies. |

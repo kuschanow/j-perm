@@ -31,7 +31,7 @@ compiled.apply(source={"orders": [{"paid": True, "amount": 1}]}, dest={"note": "
 # {'note': 'kept', 'total': 1}
 ```
 
-`compiled.apply` takes the same arguments as `engine.apply`, `namespaces=` and `policy=` included. Every run is independent:
+`compiled.apply` takes the same arguments as `engine.apply`, `namespaces=`, `policy=` and `timeout=` included. Every run is independent:
 
 ```python
 from j_perm import EngineBuilder
@@ -98,7 +98,7 @@ For more numbers see [Benchmarks](Benchmarks).
 
 | Member | Meaning |
 |---|---|
-| `apply(*, source, dest, engine=None, namespaces=None, policy=None)` | Runs like `engine.apply`. `engine=` overrides the attached engine. |
+| `apply(*, source, dest, engine=None, namespaces=None, policy=None, timeout=None)` | Runs like `engine.apply`. `engine=` overrides the attached engine. |
 | `apply_async(...)` | Async version, for an async engine. |
 | `attach_engine(engine)` | Sets the engine and returns `self`. Needed after unpickling. |
 | `run(ctx)` / `run_async(ctx)` | Runs inside an existing context (`ctx.engine` is used) and returns a deep copy of `ctx.dest`. |

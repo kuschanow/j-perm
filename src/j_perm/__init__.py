@@ -14,7 +14,7 @@ resolvers/       – ValueResolver impls (JSON Pointer, …)
 builder.py       – ``EngineBuilder``, ``Limits``, plugins, ``build_default_engine``
 """
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 # -- core ----------------------------------------------------------
 from .core import (
@@ -53,6 +53,7 @@ from .errors import (
     LimitRuntimeError,
     LimitRecursionError,
     LimitTimeoutError,
+    RunTimeoutError,
     NamespaceError,
     UnknownConstructError,
     AccessDeniedError,
@@ -361,6 +362,7 @@ __all__ = [
     "LimitRuntimeError",
     "LimitRecursionError",
     "LimitTimeoutError",
+    "RunTimeoutError",
     "TextSyntaxError",
     "CONSTRUCT_GROUPS",
     "RegistryKind",

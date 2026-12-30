@@ -626,6 +626,7 @@ class EngineBuilder:
             value_max_depth=lim.run.value_max_depth,
             unescape_rules=list(self._unescape.values()),
             max_operations=lim.run.max_operations,
+            timeout=lim.run.timeout,
             max_function_recursion_depth=lim.run.max_function_recursion_depth,
             trace_logging=self.trace_logging,
             trace_repr_max=self.trace_repr_max,

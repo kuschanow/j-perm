@@ -482,5 +482,6 @@ Checklist for a plugin package:
 3. **Re-raise `FATAL_ERRORS` before any default or fallback.** `except FATAL_ERRORS: raise` must come before `except Exception:` wherever you substitute a default, skip a missing value or honour `ignore_missing`. A denied access, an exceeded limit or an unknown namespace is never "missing".
 4. **Internal grammar pipelines use `guard_kind=None, count_operations=False`** (and `SpecialResolveHandler(…, guard_kind=None)`). Their nodes are syntax, not abilities, and rendering is part of the step that asked for it. The data they read is still checked, by rule 1.
 5. **Report abilities with `engine.guard(ctx, kind, subject)`** under a restriction kind you register, and join the core groups (`io`, `loops`, …) where they fit.
-6. **Return the right thing.** An operation returns the new `dest`. A value-style handler or construct returns the value. Do not write the result of a value computation into `ctx.dest`.
-7. **Raise j-perm errors.** Use `JPermError` subclasses, or at least `ValueError` / `TypeError` with a message naming your construct, so users can tell a spec error from a bug.
+6. **Respect the time limit of the run.** Pass `ctx.engine.time_left(ctx)` (seconds, `None` without a limit) as the timeout of a query or request, and call `ctx.engine.check_time(ctx)` in long loops of your own. The engine cannot interrupt a blocking call.
+7. **Return the right thing.** An operation returns the new `dest`. A value-style handler or construct returns the value. Do not write the result of a value computation into `ctx.dest`.
+8. **Raise j-perm errors.** Use `JPermError` subclasses, or at least `ValueError` / `TypeError` with a message naming your construct, so users can tell a spec error from a bug.

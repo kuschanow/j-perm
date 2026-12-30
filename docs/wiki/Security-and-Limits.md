@@ -88,6 +88,7 @@ Limits are applied when the engine is **built**: every component reads its value
 | `value_max_depth` | 50 | 20 | Rounds of value evaluation (expand-mode re-evaluation, `$expand`, nested deferred values). |
 | `max_operations` | 1 000 000 | 10 000 | Executed steps per run. |
 | `max_function_recursion_depth` | 50 | 20 | Nested `$func` calls. |
+| `timeout` | `None` | `None` | Seconds one run may take. Off in both presets: set it yourself. See [Time](#what-each-limit-protects-against). |
 
 ### `ops`: limits of operations and constructs
 
@@ -141,6 +142,21 @@ build_default_engine().apply('def f(n) { return 1 + f($(&:/n) + 1) }; /r = f(0)'
 ```
 
 The default recursion depth is 50. If you raise it and CPython's stack runs out first, you still get a `LimitRecursionError` (with a hint to lower the limit or raise `sys.setrecursionlimit()`), not a raw `RecursionError` from deep inside the engine.
+
+**Time: `timeout`.** The other limits bound counts and sizes, not time: a `$map` inside a `$map` is one step, and with 10 000 items each it runs for minutes even under `Limits.strict()`. Give the whole run a time limit, on the engine or per call; the smaller one counts, so a call can only tighten the limit of the engine:
+
+```python
+engine = EngineBuilder(limits=Limits(run={'timeout': 2.0})).build()
+engine.apply({"op": "while", "cond": True, "do": [{"/r": {"$map": {"in": "${/l}", "expr": {"$add": [1, 1]}}}}]},
+             source={"l": list(range(1000))}, dest={}, timeout=0.5)
+# RunTimeoutError: the run exceeded its time limit of 0.5s
+```
+
+- The time is checked before every step and every evaluated value, inside functions and parallel branches too, and once more at the end of the run. A regex gets the smaller of `regex_timeout` and the time left.
+- `RunTimeoutError` is a `LimitTimeoutError`: the spec cannot catch it. A `finally` block gets no extra time, so do not rely on it for releasing resources.
+- In an async engine an `await` that lasts beyond the limit is cancelled. The `asyncio` timeouts of your application work as before.
+- **One long call of Python code is not interrupted**: a blocking query, your own function, a sort of a huge list. The error comes when it returns. Handlers that start something long should pass on `ctx.engine.time_left(ctx)` (see [Extending](Extending#rules-for-plugin-authors)). For a hard guarantee run the engine in a separate process and kill it.
+- The clock starts when `apply` is called (`make_context` for a context of your own), so parsing text steps counts. Changes already made to writable host namespaces are not undone, as with any error.
 
 **Memory amplification: lists, strings, numbers.** A short spec can double a value in a loop. The arithmetic constructs check the size of their result **before** building it:
 
@@ -220,6 +236,7 @@ JPermError
     ├── LimitRuntimeError     max_operations, while iterations
     ├── LimitRecursionError   function depth, value_max_depth
     └── LimitTimeoutError     regex timeout
+        └── RunTimeoutError   time limit of the run
 ```
 
 Limit errors are a branch of their own: none of them is a `ValueError`, `RuntimeError`, `RecursionError` or `TimeoutError`, so an `except ValueError` around a run that handles bad input never mistakes a hit limit for it. Catch `LimitExceededError` (or one subclass) for limits.
@@ -268,7 +285,7 @@ To keep something out of reach, use a [sandbox](Sandboxes): `read` rules for nam
 ## Checklist
 
 - **Untrusted data:** `EngineBuilder(data="literal")` (or `$literal` regions). Wrap the code that processes the data in `$sandbox` with `read: deny` for secrets. Pass host namespaces only to runs that need them.
-- **Untrusted specs:** `Limits.strict()`. Pass `apply(policy=…)` with at least `read` rules and `constructs: {"deny": ["eval"]}`, plus `ops: {"deny": ["io"]}` if SQL is installed. Expose no namespace the spec should not see.
+- **Untrusted specs:** `Limits.strict()` with a time limit, which no preset sets: `.replace(run={"timeout": 2.0})`. Pass `apply(policy=…)` with at least `read` rules and `constructs: {"deny": ["eval"]}`, plus `ops: {"deny": ["io"]}` if SQL is installed. Expose no namespace the spec should not see.
 - **Access rules:** `CorePlugin(missing_paths="error")`, so a typo in `{"$not": "${/user/blockd}"}` raises instead of allowing access (see [Strict missing paths](Pointers-and-Namespaces#strict-missing-paths)). Treat any error of a rule as a denial.
 - Catch `LimitExceededError` and `AccessDeniedError` (a `PermissionError`) at the boundary where you run foreign specs.
 - Errors are not logged at `ERROR` by j-perm. Log or report them yourself (see [Errors-and-Debugging](Errors-and-Debugging)).
