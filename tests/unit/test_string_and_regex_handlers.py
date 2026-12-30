@@ -816,6 +816,13 @@ class TestRegexValidationErrors:
             )
 
 
+#: Exponential backtracking the regex engine cannot shortcut: it would run for
+#: hours, so the timeout fires on any machine (a match that merely takes about as
+#: long as the limit makes the test a race).
+SLOW_PATTERN = r"(a|aa)+$"
+SLOW_STRING = "a" * 60 + "!"
+
+
 class TestRegexTimeoutAndAllowAllFlags:
     """Test regex timeout errors and allowed_flags=-1 (allow all)."""
 
@@ -833,11 +840,11 @@ class TestRegexTimeoutAndAllowAllFlags:
 
     def test_regex_match_timeout(self):
         """$regex_match raises TimeoutError on catastrophic backtracking (lines 1223-1224)."""
-        engine = build_default_engine(limits=Limits(ops={'regex_timeout': 0.0001}))
+        engine = build_default_engine(limits=Limits(ops={'regex_timeout': 0.05}))
 
         with pytest.raises(LimitTimeoutError):
             engine.apply(
-                {"/r": {"$regex_match": {"pattern": r"(a|aa)+$", "string": "a" * 20 + "!"}}},
+                {"/r": {"$regex_match": {"pattern": SLOW_PATTERN, "string": SLOW_STRING}}},
                 source={},
                 dest={},
             )
@@ -856,11 +863,11 @@ class TestRegexTimeoutAndAllowAllFlags:
 
     def test_regex_search_timeout(self):
         """$regex_search raises TimeoutError on catastrophic backtracking (lines 1284-1285)."""
-        engine = build_default_engine(limits=Limits(ops={'regex_timeout': 0.0001}))
+        engine = build_default_engine(limits=Limits(ops={'regex_timeout': 0.05}))
 
         with pytest.raises(LimitTimeoutError):
             engine.apply(
-                {"/r": {"$regex_search": {"pattern": r"(a+)+b", "string": "a" * 30 + "c"}}},
+                {"/r": {"$regex_search": {"pattern": SLOW_PATTERN, "string": SLOW_STRING}}},
                 source={},
                 dest={},
             )
@@ -879,11 +886,11 @@ class TestRegexTimeoutAndAllowAllFlags:
 
     def test_regex_findall_timeout(self):
         """$regex_findall raises TimeoutError (lines 1343-1344)."""
-        engine = build_default_engine(limits=Limits(ops={'regex_timeout': 0.0001}))
+        engine = build_default_engine(limits=Limits(ops={'regex_timeout': 0.05}))
 
         with pytest.raises(LimitTimeoutError):
             engine.apply(
-                {"/r": {"$regex_findall": {"pattern": r"(a+)+b", "string": "a" * 30 + "c"}}},
+                {"/r": {"$regex_findall": {"pattern": SLOW_PATTERN, "string": SLOW_STRING}}},
                 source={},
                 dest={},
             )
@@ -902,11 +909,11 @@ class TestRegexTimeoutAndAllowAllFlags:
 
     def test_regex_replace_timeout(self):
         """$regex_replace raises TimeoutError (lines 1407-1408)."""
-        engine = build_default_engine(limits=Limits(ops={'regex_timeout': 0.0001}))
+        engine = build_default_engine(limits=Limits(ops={'regex_timeout': 0.05}))
 
         with pytest.raises(LimitTimeoutError):
             engine.apply(
-                {"/r": {"$regex_replace": {"pattern": r"(a+)+b", "replacement": "X", "string": "a" * 30 + "c"}}},
+                {"/r": {"$regex_replace": {"pattern": SLOW_PATTERN, "replacement": "X", "string": SLOW_STRING}}},
                 source={},
                 dest={},
             )
@@ -925,11 +932,11 @@ class TestRegexTimeoutAndAllowAllFlags:
 
     def test_regex_groups_timeout(self):
         """$regex_groups raises TimeoutError (lines 1469-1470)."""
-        engine = build_default_engine(limits=Limits(ops={'regex_timeout': 0.0001}))
+        engine = build_default_engine(limits=Limits(ops={'regex_timeout': 0.05}))
 
         with pytest.raises(LimitTimeoutError):
             engine.apply(
-                {"/r": {"$regex_groups": {"pattern": r"(a+)+b", "string": "a" * 30 + "c"}}},
+                {"/r": {"$regex_groups": {"pattern": SLOW_PATTERN, "string": SLOW_STRING}}},
                 source={},
                 dest={},
             )
