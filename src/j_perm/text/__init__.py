@@ -187,34 +187,39 @@ def parse_tokens(parser_mod: Any, tokens: list, src: str):
     raise TextSyntaxError(msg, line=line, col=col, source=src, expected=expected) from None
 
 
-def _run_transform(fn, tree, src, functions):
+def _run_transform(fn, tree, src, functions, strict_copy=False):
     token = _t._FUNCTIONS.set(functions)
+    strict_token = _t._STRICT_COPY.set(strict_copy)
     try:
         return fn(tree)
     except _t.TransformError as exc:
         raise TextSyntaxError(str(exc), line=exc.line, col=exc.col, source=src) from None
     finally:
+        _t._STRICT_COPY.reset(strict_token)
         _t._FUNCTIONS.reset(token)
 
 
 @lru_cache(maxsize=256)
-def _parse_text_cached(src: str, functions: TextFunctions) -> tuple:
+def _parse_text_cached(src: str, functions: TextFunctions, strict_copy: bool) -> tuple:
     tokens = tokenize(_lexer, src)
     tree = parse_tokens(_parser, tokens, src)
-    return tuple(_run_transform(_t.transform, tree, src, functions))
+    return tuple(_run_transform(_t.transform, tree, src, functions, strict_copy))
 
 
-def parse_text(src: str, functions: Optional[TextFunctions] = None) -> List[Any]:
+def parse_text(src: str, functions: Optional[TextFunctions] = None, *,
+               strict_copy: bool = False) -> List[Any]:
     """Parse *src* (one or more statements) into a list of op-dicts.
 
     Statements are separated by newlines or ``;``; blocks are ``{ ... }``.
     *functions* is the table of ``name(…)`` functions (default: the core
     functions and casters; an engine passes its own, with those of plugins).
+    *strict_copy* makes ``/a <- /b`` as strict as ``/a <-! /b``.
     Raises :class:`TextSyntaxError` with the line/column of the first bad token.
     Results are cached by source and table; a fresh deep copy is returned.
     """
     import copy
-    return copy.deepcopy(list(_parse_text_cached(src, functions if functions is not None else default_text_functions())))
+    table = functions if functions is not None else default_text_functions()
+    return copy.deepcopy(list(_parse_text_cached(src, table, strict_copy)))
 
 
 @lru_cache(maxsize=1024)

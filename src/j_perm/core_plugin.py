@@ -181,6 +181,14 @@ class CorePlugin:
                       (default; Python-style, singletons from *text_values*),
                       ``"json"`` or ``"python"`` (``repr``).
                       See :mod:`j_perm.text_values`.
+        missing_paths:  what reading a path that does not exist gives where the
+                      language is lenient — ``${/path}``, the copy shorthands
+                      (``{"/a": "/b"}``, ``/a <- /b``), ``foreach`` over ``in``
+                      and the ``path`` conditions of ``if`` / ``while``:
+                      ``"null"`` (default) — null / skipped / empty / false;
+                      ``"error"`` — :class:`~j_perm.errors.PathNotFoundError`
+                      unless the spec says otherwise (a default,
+                      ``ignore_missing``, ``exists``).
     """
 
     name = "core"
@@ -190,11 +198,18 @@ class CorePlugin:
                  casters: Optional[Mapping[str, Callable[[Any], Any]]] = None,
                  text_syntax: bool = True,
                  text_values: Optional[Mapping[Any, str]] = None,
-                 text_containers: str = "values") -> None:
+                 text_containers: str = "values",
+                 missing_paths: str = "null") -> None:
+        if missing_paths not in ("null", "error"):
+            raise ValueError(f"missing_paths must be 'null' or 'error', got {missing_paths!r}")
+        self.missing_paths = missing_paths
         self._constructs = constructs
         self._casters = casters
         self.text_syntax = text_syntax
         self.renderer = TextRenderer(text_values, text_containers)   # checks the options
+
+    def _set_paths_mode(self, engine: Any, bctx: BuildContext) -> None:
+        engine.strict_paths = self.missing_paths == "error"
 
     def install(self, b: EngineBuilder) -> None:
         for kind in CORE_KINDS:
@@ -208,6 +223,7 @@ class CorePlugin:
             max_list_items=bctx.limits.ops.list_max_items))
         regs = _install_value_handlers(b, self.renderer)
         b.on_build(lambda engine, bctx: _enable_fast_path(engine, bctx, regs))
+        b.on_build(self._set_paths_mode)
         if self.text_syntax:     # a stage like any other: remove_stage("parse_text")
             from .text.stage import ParseTextStage, TextStageMatcher
             b.add_stage("parse_text", factory=lambda bctx: ParseTextStage(text_functions(bctx)),

@@ -269,6 +269,7 @@ To keep something out of reach, use a [sandbox](Sandboxes): `read` rules for nam
 
 - **Untrusted data:** `EngineBuilder(data="literal")` (or `$literal` regions). Wrap the code that processes the data in `$sandbox` with `read: deny` for secrets. Pass host namespaces only to runs that need them.
 - **Untrusted specs:** `Limits.strict()`. Pass `apply(policy=…)` with at least `read` rules and `constructs: {"deny": ["eval"]}`, plus `ops: {"deny": ["io"]}` if SQL is installed. Expose no namespace the spec should not see.
+- **Access rules:** `CorePlugin(missing_paths="error")`, so a typo in `{"$not": "${/user/blockd}"}` raises instead of allowing access (see [Strict missing paths](Pointers-and-Namespaces#strict-missing-paths)). Treat any error of a rule as a denial.
 - Catch `LimitExceededError` and `AccessDeniedError` (a `PermissionError`) at the boundary where you run foreign specs.
 - Errors are not logged at `ERROR` by j-perm. Log or report them yourself (see [Errors-and-Debugging](Errors-and-Debugging)).
 - Bound the size of `source` and namespace data you hand in.

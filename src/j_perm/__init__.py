@@ -14,7 +14,7 @@ resolvers/       – ValueResolver impls (JSON Pointer, …)
 builder.py       – ``EngineBuilder``, ``Limits``, plugins, ``build_default_engine``
 """
 
-__version__ = "2.0.2"
+__version__ = "2.1.0"
 
 # -- core ----------------------------------------------------------
 from .core import (

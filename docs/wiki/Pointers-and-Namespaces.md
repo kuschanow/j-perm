@@ -60,6 +60,32 @@ engine.apply({"/r": {"$ref": "/missing", "$default": "n/a"}}, source={}, dest={}
 # → {"r": "n/a"}
 ```
 
+### Strict missing paths
+
+Some forms are lenient about a missing path by default. That is convenient for transforming data and dangerous for rules: with a typo in the path, `{"$not": "${/user/blockd}"}` is true. `CorePlugin(missing_paths="error")` replaces all of it with one rule: **reading a path that does not exist is an error, unless the spec allows it.**
+
+```python
+strict = EngineBuilder(core=CorePlugin(missing_paths="error")).build()
+strict.apply({"/ok": {"$not": "${/user/blockd}"}}, source={"user": {"blocked": True}}, dest={})
+# PathNotFoundError: path '/user/blockd' not found: no key 'blockd'
+```
+
+| Form | Default | `missing_paths="error"` | Allowing a missing path |
+|---|---|---|---|
+| `${/p}`, `"id=${/p}"`, `${int:/p}` | `null` | error | `{"$ref": "/p", "$default": null}` |
+| `{"/a": "/p"}`, `/a <- /p` | skipped | error | `/a <- /p ?? x`; `{"op": "copy", …, "ignore_missing": true}` |
+| `foreach` over `in` | no iterations | error | `"default": []` |
+| `if` / `while` with `path`, also with `equals` | false | error | `"exists": true` (asks whether it exists) |
+| `$ref`, `$(/p)`, `copy`, `update`, `exec` … | error | error | `$default`, `default`, `$(/p) ?? x` |
+| `$exists`, `exists /p` | `false` | `false` | |
+| `delete` | nothing to do | nothing to do | (`del! /p` for an error) |
+
+- A path that exists and holds `null` is not missing.
+- A pointer that cannot itself be computed (`"/users/${/idd}"`) is an error even where a missing path is allowed.
+- The rule is the same for templates found in data, where data is evaluated at all: always in expand mode, only by `$expand` in literal mode. So in expand mode a broken template in a document stops the run.
+- `${? …}` follows JMESPath, where a missing field is `null`. The option cannot change that, so avoid it in access rules.
+- Your own operations and constructs can follow the setting: `ctx.engine.strict_paths` is `True` in this mode.
+
 ### Pointers in the text syntax
 
 In the text syntax a pointer is a token. On the left of `=` it is the target, and `$(…)` reads it. A bare pointer inside an expression is just a string. The token must start with `/` followed by a letter or `_` and may contain letters, digits, and `_ . / ~ -`. Slices (`[1:3]`) and a purely numeric first segment cannot be written as a token, so use `ref("…")` for them:

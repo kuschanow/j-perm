@@ -286,7 +286,8 @@ class EngineBuilder:
     """
 
     #: options of the language, now given to CorePlugin
-    _CORE_OPTIONS = ("casters", "constructs", "text_syntax", "text_values", "text_containers")
+    _CORE_OPTIONS = ("casters", "constructs", "text_syntax", "text_values", "text_containers",
+                     "missing_paths")
 
     def __init__(
             self,

@@ -367,6 +367,8 @@ class TemplSubstHandler(ActionHandler):
                     f"'${{{expr}}}' reads the pointer {pointer!r}, which does not exist — "
                     f"it looks like an expression: write ${{= ...}} with $( ) around "
                     f"pointers, e.g. '${{= $({expr.split()[0]}) ...}}'") from None
+            if ctx.engine.strict_paths:
+                raise
             return None
 
 

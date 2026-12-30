@@ -87,6 +87,8 @@ engine.apply({"/a": "${/age >= 18}"}, source={"age": 20}, dest={})
 
 Use `$ref` when a missing value should be an error, or when you want an explicit default (`{"$ref": "/x", "$default": 0}`, text: `$(/x ?? 0)`).
 
+To make missing paths an error in the whole engine, use [`CorePlugin(missing_paths="error")`](Pointers-and-Namespaces#strict-missing-paths).
+
 Errors that are not "missing" are **never** swallowed. An unknown namespace raises `NamespaceError`, and a sandbox denial raises `AccessDeniedError`:
 
 ```python

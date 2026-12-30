@@ -78,7 +78,7 @@ Two rules that trip people up:
 |---|---|---|
 | `/a = expr` | `{"op": "set", "path": "/a", "value": …}` | set (creates missing parents) |
 | `/a[] = expr` | `{"op": "set", "path": "/a/-", "value": …}` | append; a list value extends the list (`set`'s default `extend: true`) |
-| `/a <- /b` | `{"op": "copy", "from": "/b", "path": "/a", "ignore_missing": true}` | copy; a missing source is skipped |
+| `/a <- /b` | `{"op": "copy", "from": "/b", "path": "/a", "ignore_missing": true}` | copy; a missing source is skipped (an error with [`missing_paths="error"`](Pointers-and-Namespaces#strict-missing-paths)) |
 | `/a <- /b ?? expr` | … `"default": …` | copy, with a default when `/b` is missing |
 | `/a <-! /b` | … `"ignore_missing": false` | strict copy: a missing source is an error |
 | `del /a, /b` | one `{"op": "delete", "path": …, "ignore_missing": true}` per pointer | delete; missing paths are skipped |

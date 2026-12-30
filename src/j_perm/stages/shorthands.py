@@ -168,6 +168,9 @@ class AssignShorthandProcessor(StageProcessor):
       with ``/``                   → ``copy`` (pointer reference)
     * Otherwise                    → ``set`` (literal value)
 
+    The ``copy`` skips a missing source, unless the engine is strict about
+    missing paths (``CorePlugin(missing_paths="error")``).
+
     If no keys remain after previous processors, the step is removed (empty dict).
     """
 
@@ -189,7 +192,8 @@ class AssignShorthandProcessor(StageProcessor):
                     dst = f"{key[:-2]}/-" if append else key
 
                     if ctx.engine.namespaces.is_pointer(value, ctx):
-                        out.append({"op": "copy", "from": value, "path": dst, "ignore_missing": True})
+                        out.append({"op": "copy", "from": value, "path": dst,
+                                    "ignore_missing": not ctx.engine.strict_paths})
                     else:
                         out.append({"op": "set", "path": dst, "value": value})
             else:

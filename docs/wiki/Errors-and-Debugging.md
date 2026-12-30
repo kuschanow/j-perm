@@ -67,7 +67,7 @@ engine.apply({"/x": {"$lenn": [1, 2]}}, source={}, dest={})
 
 `e.key` is the unknown key. The construct may also be one this engine does not install (`CorePlugin(constructs=[…])`, `remove_construct`, a missing plugin).
 
-Only the **spec** is checked. Documents with keys such as `$oid` or `$schema` are read, copied and passed around freely, so a typo inside a template stored in data is not reported. The exception is `$expand`, which evaluates data as spec on purpose. Keys that are not names (`${/key}`, `$${x}`, `$5`) are not affected. To write such a dict in a spec, wrap it in [`$raw`](Constructs#raw): `{"$raw": {"$oid": "abc"}}`.
+Only the **spec** is checked. Documents with keys such as `$oid` or `$schema` are read, copied and passed around freely, so a typo inside a template stored in data is not reported. The exception is `$expand`, which evaluates data as spec on purpose: a dict with an unknown `$name` that is left when it does is an error. (In expand mode the data was already evaluated when it was read, so a typo deeper in it may have had its effect by then.) Keys that are not names (`${/key}`, `$${x}`, `$5`) are not affected. To write such a dict in a spec, wrap it in [`$raw`](Constructs#raw): `{"$raw": {"$oid": "abc"}}`.
 
 ### `TextSyntaxError`: text does not parse
 
@@ -232,7 +232,7 @@ j_perm.values DEBUG     '${/b}' → 5
 - **See what text turns into:** `from j_perm.text import parse_text; parse_text(src)` returns the op-dicts, and `parse_expr("$(/a) * 2")` parses one expression.
 - **Trace one run:** build a second engine with `trace_logging=True` and set the `j_perm` logger to `DEBUG`. Add `j_perm.values` to see how each value was computed.
 - **A construct seems ignored?** An unknown or removed `$`-key in a value is data, not an error. Check for leftover `{"$…": …}` in the result, and check `builder.registered("construct")`.
-- **A value is `null` unexpectedly?** `${/ptr}` gives `null` for a missing path. Switch to `{"$ref": "/ptr"}` to get a `PathNotFoundError` that names the missing segment.
+- **A value is `null` unexpectedly?** `${/ptr}` gives `null` for a missing path. Switch to `{"$ref": "/ptr"}`, or build the engine with [`missing_paths="error"`](Pointers-and-Namespaces#strict-missing-paths), to get a `PathNotFoundError` that names the missing segment.
 - **A default does not apply?** Defaults never cover `FATAL_ERRORS`. A sandbox denial or a limit is reported as such.
 - **Data evaluated unexpectedly** (a user string containing `${…}` changed)? The engine is in *expand* mode. See [Evaluation-Modes](Evaluation-Modes).
 - **Inspect a compiled spec:** `compiled.steps[i].step`, `.handlers` and `.nested` (see [Compilation](Compilation)).
