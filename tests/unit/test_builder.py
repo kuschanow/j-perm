@@ -18,6 +18,7 @@ from j_perm import (
     build_default_engine,
 )
 from j_perm.core import ExecutionContext, UnknownStepError
+from j_perm.errors import UnknownConstructError
 from j_perm.errors import LimitValueError
 from j_perm.handlers.ops import SetHandler
 from j_perm.resolvers.pointer import PointerResolver
@@ -229,7 +230,8 @@ class TestBuilderBasics:
         eng = EngineBuilder(core=CorePlugin(constructs={"$shout": lambda n, c: "HI"})).build()
         assert eng.apply({"/a": {"$shout": 1}}, source={}, dest={}) == {"a": "HI"}
         # built-in constructs are gone, $func is always present
-        assert eng.apply({"/a": {"$len": [1]}}, source={}, dest={}) == {"a": {"$len": [1]}}
+        with pytest.raises(UnknownConstructError, match=r"\$len"):
+            eng.apply({"/a": {"$len": [1]}}, source={}, dest={})
 
 
 class TestEngineLevel:
@@ -369,8 +371,8 @@ class TestRegistration:
                .build())
         with pytest.raises(UnknownStepError, match="foreach"):
             eng.apply({"op": "foreach", "in": "/x", "do": []}, source={"x": []}, dest={})
-        out = eng.apply({"/a": {"$regex_match": {"pattern": "a", "string": "a"}}}, source={}, dest={})
-        assert out == {"a": {"$regex_match": {"pattern": "a", "string": "a"}}}
+        with pytest.raises(UnknownConstructError, match=r"\$regex_match"):
+            eng.apply({"/a": {"$regex_match": {"pattern": "a", "string": "a"}}}, source={}, dest={})
         with pytest.raises(UnknownStepError, match="'/a = 1'"):
             eng.apply("/a = 1", source={}, dest={})
 

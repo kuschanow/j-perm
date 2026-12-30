@@ -1519,20 +1519,30 @@ def _annotate_failure(e: BaseException) -> None:
 
 _LITERAL_KEY = "_literal"
 _FROZEN_KEY = "_frozen"
+#: set while a computed value is evaluated again (*expand* mode): what the
+#: pipeline sees then is data, not the text of the spec
+_DATA_KEY = "_data"
+#: ``[bool, depth]`` of the construct being evaluated: did it get a final value
+#: as an argument (then its result is final too); *depth* of the language call
+#: stack tells its own arguments from the steps it runs
+_FINAL_KEY = "_final_args"
 
 
 class FrozenValue:
-    """A value that must not be evaluated again (``$literal`` in *expand* mode).
+    """A value that must not be evaluated again (``$literal``, ``$sandbox``,
+    ``$raw`` in *expand* mode, and what constructs make of them).
 
-    The value pipeline treats it as an opaque leaf; the outermost
-    ``process_value`` unwraps it.  Internal — never visible to handlers that
-    receive fully processed values.
+    The value pipeline treats it as an opaque leaf of the container it is in;
+    the ``process_value`` call that evaluates the container unwraps it.
+    Internal — never visible to handlers.  *escaped*: the value still has its
+    template escapes (``$${``), removed together with those of the container.
     """
 
-    __slots__ = ("value",)
+    __slots__ = ("value", "escaped")
 
-    def __init__(self, value: Any) -> None:
+    def __init__(self, value: Any, escaped: bool = False) -> None:
         self.value = value
+        self.escaped = escaped
 
     def __eq__(self, other: Any) -> bool:
         return isinstance(other, FrozenValue) and other.value == self.value
@@ -1543,14 +1553,42 @@ class FrozenValue:
         return f"FrozenValue({self.value!r})"
 
 
-def _unfreeze(v: Any) -> Any:
-    if isinstance(v, FrozenValue):
-        return v.value
+def _has_frozen(v: Any) -> bool:
     if isinstance(v, list):
-        return [_unfreeze(x) for x in v]
+        return any(_has_frozen(x) for x in v)
     if isinstance(v, dict):
-        return {k: _unfreeze(x) for k, x in v.items()}
+        return any(_has_frozen(x) for x in v.values())
+    return isinstance(v, FrozenValue)
+
+
+def _map_frozen(v: Any, unwrap: Callable[[FrozenValue], Any]) -> Any:
+    """Replace every :class:`FrozenValue` in *v* with ``unwrap(frozen)``."""
+    if isinstance(v, FrozenValue):
+        return unwrap(v)
+    if isinstance(v, list):
+        return [_map_frozen(x, unwrap) for x in v]
+    if isinstance(v, dict):
+        return {k: _map_frozen(x, unwrap) for k, x in v.items()}
     return v
+
+
+def _escape_text(v: Any) -> Any:
+    """Escape every ``$`` in the strings of *v* (undone by the unescape rules)."""
+    if isinstance(v, str):
+        return v.replace("$", "$$")
+    if isinstance(v, (list, tuple)):
+        return [_escape_text(x) for x in v]
+    if isinstance(v, dict):
+        return {_escape_text(k): _escape_text(x) for k, x in v.items()}
+    return v
+
+
+def data_args(ctx: "ExecutionContext") -> "ExecutionContext":
+    """A context for evaluating values that are handed over as data (function
+    arguments): a final one does not make the construct's result final."""
+    if _FINAL_KEY not in ctx.metadata:
+        return ctx
+    return ctx.copy(new_metadata={k: v for k, v in ctx.metadata.items() if k != _FINAL_KEY})
 
 
 class DeferredValue:
@@ -2042,25 +2080,60 @@ class Engine:
         """
         return self.literal_data or bool(ctx.metadata.get(_LITERAL_KEY))
 
-    def _value_pass(self, current: Any, ctx: ExecutionContext) -> tuple:
+    def _pass_ctx(self, current: Any, ctx: ExecutionContext, data: bool) -> tuple:
+        md = dict(ctx.metadata)
+        args = md[_FINAL_KEY] = [False, len(md.get(_LANG_EXEC_STACK_KEY, ()))]
+        if data:
+            md[_DATA_KEY] = True
+        value_ctx = ctx.copy(new_value=current, new_metadata=md)
+        value_ctx.value = current
+        return value_ctx, args
+
+    def _freeze(self, value: Any, ctx: ExecutionContext, escaped: bool = False) -> Any:
+        """Mark *value* as final (literal mode needs no marks: one pass)."""
+        if isinstance(value, FrozenValue) or self.is_literal(ctx):
+            return value
+        ctx.metadata[_FROZEN_KEY][0] += 1     # there is something to unwrap
+        return FrozenValue(value, escaped)
+
+    def _thaw(self, frozen: FrozenValue) -> Any:
+        return self._unescape_value(frozen.value) if frozen.escaped else frozen.value
+
+    def splice_final(self, value: Any) -> Any:
+        """Unwrap the final values in *value* for building a string that is
+        evaluated again: their ``$`` are escaped, so they stay text."""
+        return _map_frozen(value, lambda f: _escape_text(self._thaw(f)))
+
+    def _apply_finishers(self, current: Any, finishers: list, ctx: ExecutionContext) -> Any:
+        for finish in reversed(finishers):
+            if finish is None:
+                continue
+            if isinstance(current, FrozenValue):
+                current = self._freeze(finish(self._thaw(current)), ctx)
+            else:
+                current = finish(self.splice_final(current))
+        return current
+
+    def _value_pass(self, current: Any, ctx: ExecutionContext, data: bool) -> Any:
         """Run the value pipeline over *current* once.
 
         A :class:`DeferredValue` (spec text compiled to a construct, e.g.
-        ``${= …}``) is evaluated right away and its finishers applied.  Returns
-        ``(result, final)`` — *final* is ``True`` when a handler marked the
-        result as not to be re-processed (``$raw``, ``$literal``).
+        ``${= …}``) is evaluated right away and its finishers applied.  *data*:
+        *current* is the result of an earlier pass, not spec (nested
+        evaluations inherit this).
+
+        In *expand* mode a result that must not be evaluated again is returned
+        as a :class:`FrozenValue`: ``$raw``, ``$literal``, ``$sandbox``, and any
+        construct that got such a value as an argument.
         """
         trace = _log_values.isEnabledFor(logging.DEBUG)
         finishers: list = []
-        final = False
         for _ in range(self.value_max_depth):
-            value_ctx = ctx.copy(new_value=current, new_metadata=dict(ctx.metadata))
-            value_ctx.value = current
+            value_ctx, args = self._pass_ctx(current, ctx, data)
             try:
                 self.value_pipeline.run([current], value_ctx)
             except PipelineSignal:
-                current = value_ctx.value
-                final = True
+                current = self._freeze(value_ctx.value, ctx, escaped=True)
                 break
             result = value_ctx.value
             if trace and result is not current:
@@ -2069,27 +2142,22 @@ class Engine:
                 finishers.append(result.finish)
                 current = result.value
                 continue
-            current = result
+            # the arguments are evaluated: so is what the construct made of them
+            current = self._freeze(result, ctx) if args[0] else result
             break
         else:
             raise LimitRecursionError("value_max_depth exceeded")
-        for finish in reversed(finishers):
-            if finish is not None:
-                current = finish(current)
-        return current, final
+        return self._apply_finishers(current, finishers, ctx)
 
-    async def _value_pass_async(self, current: Any, ctx: ExecutionContext) -> tuple:
+    async def _value_pass_async(self, current: Any, ctx: ExecutionContext, data: bool) -> Any:
         trace = _log_values.isEnabledFor(logging.DEBUG)
         finishers: list = []
-        final = False
         for _ in range(self.value_max_depth):
-            value_ctx = ctx.copy(new_value=current, new_metadata=dict(ctx.metadata))
-            value_ctx.value = current
+            value_ctx, args = self._pass_ctx(current, ctx, data)
             try:
                 await self.value_pipeline.run_async([current], value_ctx)
             except PipelineSignal:
-                current = value_ctx.value
-                final = True
+                current = self._freeze(value_ctx.value, ctx, escaped=True)
                 break
             result = value_ctx.value
             if trace and result is not current:
@@ -2098,14 +2166,12 @@ class Engine:
                 finishers.append(result.finish)
                 current = result.value
                 continue
-            current = result
+            # the arguments are evaluated: so is what the construct made of them
+            current = self._freeze(result, ctx) if args[0] else result
             break
         else:
             raise LimitRecursionError("value_max_depth exceeded")
-        for finish in reversed(finishers):
-            if finish is not None:
-                current = finish(current)
-        return current, final
+        return self._apply_finishers(current, finishers, ctx)
 
     def _trace_value(self, ctx: ExecutionContext, before: Any, after: Any) -> None:
         indent = "  " * len(ctx.metadata.get(_LANG_EXEC_STACK_KEY, []))
@@ -2127,15 +2193,24 @@ class Engine:
         if '_operation_count' not in md:
             md['_operation_count'] = [0]
 
-    def _finish_value(self, current: Any, ctx: ExecutionContext, literal: bool,
-                      unescape: bool) -> Any:
-        if unescape:
-            if not literal:
-                for rule in self._unescape_rules:
-                    current = rule.unescape(current)
-            if ctx.metadata[_FROZEN_KEY][0]:
-                current = _unfreeze(current)
-        return current
+    def _unescape_value(self, value: Any) -> Any:
+        for rule in self._unescape_rules:
+            value = rule.unescape(value)
+        return value
+
+    def _finish_value(self, current: Any, ctx: ExecutionContext, *, literal: bool,
+                      unescape: bool, embed: bool) -> Any:
+        if embed:
+            return current      # evaluated again with its container: keep the marks
+        frozen = ctx.metadata[_FROZEN_KEY][0] and _has_frozen(current)
+        if unescape and not literal:
+            if frozen:
+                args = ctx.metadata.get(_FINAL_KEY)
+                if args is not None and args[1] == len(ctx.metadata.get(_LANG_EXEC_STACK_KEY, ())):
+                    args[0] = True
+            current = self._unescape_value(current)
+            return _map_frozen(current, self._thaw) if frozen else current
+        return _map_frozen(current, lambda f: f.value) if frozen else current
 
     def enable_value_fast_path(self) -> None:
         """Declare that the value pipeline is the standard one (constructs,
@@ -2160,7 +2235,8 @@ class Engine:
         return (now[0] is sig[0] and now[1] is sig[1] and now[2] == sig[2]
                 and now[3] == sig[3])
 
-    def process_value(self, value: Any, ctx: ExecutionContext, *, _unescape: bool = True) -> Any:
+    def process_value(self, value: Any, ctx: ExecutionContext, *, _unescape: bool = True,
+                      _embed: bool = False) -> Any:
         """Evaluate *value* (a piece of spec) with the value pipeline.
 
         Two modes (see :meth:`is_literal`):
@@ -2176,9 +2252,17 @@ class Engine:
         evaluated immediately (that is spec text, e.g. ``${= …}``).
 
         ``_unescape=True`` (default) – afterwards (in *expand* mode) apply every
-        registered ``UnescapeRule`` (``$${`` → ``${``); containers pass
-        ``False`` so rules fire once, at the outermost call.  In *literal* mode
-        the template handler removes escapes from spec strings itself.
+        registered ``UnescapeRule`` (``$${`` → ``${``); ``False`` leaves the
+        escapes to an outer call, so rules fire once.  In *literal* mode the
+        template handler removes escapes from spec strings itself.
+
+        ``_embed=True`` is for containers: the result becomes a part of a value
+        that is evaluated again, so it keeps its escapes, and a final result
+        (``$raw``, ``$literal``) stays wrapped in :class:`FrozenValue`.
+
+        A final value stays final through the constructs it is an argument of
+        (``$if``, ``$add`` …).  Written to a document or passed to a function it
+        is data like any other.
 
         If *value_pipeline* is ``None``, returns *value* unchanged.
         """
@@ -2191,10 +2275,11 @@ class Engine:
         literal = self.is_literal(ctx)
         current = value
         inert = False
-        for _ in range(self.value_max_depth):
-            result, final = self._value_pass(current, ctx)
+        for n in range(self.value_max_depth):
+            result = self._value_pass(current, ctx, n > 0)
             inert = fast and _deep_inert(result)
-            if literal or final or inert or result == current:
+            if (literal or inert or isinstance(result, FrozenValue)
+                    or result == current):
                 current = result
                 break
             current = result
@@ -2202,9 +2287,10 @@ class Engine:
             raise LimitRecursionError("value_max_depth exceeded")
         if inert and not ctx.metadata[_FROZEN_KEY][0]:
             return current          # no "$" anywhere: nothing to unescape
-        return self._finish_value(current, ctx, literal, _unescape)
+        return self._finish_value(current, ctx, literal=literal, unescape=_unescape, embed=_embed)
 
-    async def process_value_async(self, value: Any, ctx: ExecutionContext, *, _unescape: bool = True) -> Any:
+    async def process_value_async(self, value: Any, ctx: ExecutionContext, *,
+                                  _unescape: bool = True, _embed: bool = False) -> Any:
         """Async version of :meth:`process_value`."""
         if self.value_pipeline is None:
             return value
@@ -2215,10 +2301,11 @@ class Engine:
         literal = self.is_literal(ctx)
         current = value
         inert = False
-        for _ in range(self.value_max_depth):
-            result, final = await self._value_pass_async(current, ctx)
+        for n in range(self.value_max_depth):
+            result = await self._value_pass_async(current, ctx, n > 0)
             inert = fast and _deep_inert(result)
-            if literal or final or inert or result == current:
+            if (literal or inert or isinstance(result, FrozenValue)
+                    or result == current):
                 current = result
                 break
             current = result
@@ -2226,4 +2313,4 @@ class Engine:
             raise LimitRecursionError("value_max_depth exceeded")
         if inert and not ctx.metadata[_FROZEN_KEY][0]:
             return current          # no "$" anywhere: nothing to unescape
-        return self._finish_value(current, ctx, literal, _unescape)
+        return self._finish_value(current, ctx, literal=literal, unescape=_unescape, embed=_embed)

@@ -18,10 +18,14 @@ traceback on Python 3.11+.
 """
 from __future__ import annotations
 
+import difflib
+from collections.abc import Iterable
+
 __all__ = [
     "JPermError",
     "PathNotFoundError",
     "NamespaceError",
+    "UnknownConstructError",
     "AccessDeniedError",
     "FATAL_ERRORS",
     "LimitExceededError",
@@ -55,6 +59,21 @@ class PathNotFoundError(JPermError, KeyError, IndexError):
 class NamespaceError(JPermError, ValueError):
     """Unknown namespace in a pointer, a write to a read-only namespace, or a
     bad / clashing namespace name."""
+
+
+class UnknownConstructError(JPermError, ValueError):
+    """A dict in a spec has a ``$name`` key but no known construct — a typo, a
+    construct that is not installed, or data that needs ``$raw``.
+
+    Attributes: ``key`` (the unknown key).
+    """
+
+    def __init__(self, key: str, known: Iterable[str] = ()) -> None:
+        close = difflib.get_close_matches(key, sorted(known), n=1)
+        hint = f" (did you mean {close[0]!r}?)" if close else ""
+        super().__init__(f"unknown construct {key!r}{hint}; if it is data, "
+                         f'wrap the dict: {{"$raw": {{"{key}": …}}}}')
+        self.key = key
 
 
 class AccessDeniedError(JPermError, PermissionError):

@@ -35,6 +35,8 @@ Results are shown as Python values. General rules:
 - **Option dicts are checked.** Constructs that take an options dict (`{"$sort": {"array": …, "key": …}}`) reject unknown keys: `{"$sort": {"by": "/x"}}` raises `ValueError` naming the allowed keys.
 - **Expression or options?** A dict that contains a `$`-key, passed where an options dict is expected, is an *expression* and is used as the construct's main argument: `{"$sort": {"$ref": "/xs"}}` means `{"$sort": {"array": {"$ref": "/xs"}}}`. This works for the constructs whose main argument is `array` or `value` (`$sort`, `$unique`, `$min`, `$max`, `$flatten`, `$slice`, `$str_join`, `$round`); for the others (`$str_split`, `$regex_match` …) it is an error.
 - **The `$raw: true` flag.** Adding `"$raw": true` next to any construct returns its result as-is, without evaluating it further (see [`$raw`](#raw) and [Evaluation Modes](Evaluation-Modes)).
+- **Unknown names are errors.** A dict in a spec with a `$name` key but no installed construct raises [`UnknownConstructError`](Errors-and-Debugging#unknownconstructerror-an-unknown-name-in-a-value). Wrap plain data in `$raw`: `{"$raw": {"$oid": "abc"}}`. Data the spec reads is not checked.
+- **Unknown keys are errors.** A construct accepts only its own companion keys: `$ref` takes `$default`, `$if` takes `$then` / `$else`, `$eval` takes `$select`, `$func` takes `args`, `$sandbox` takes `value`, and all of them take the `$raw` flag. Anything else next to the construct in a spec (`{"$ref": "/a", "$defualt": 1}`) raises `ValueError` naming the allowed keys (`j_perm.core_plugin.CORE_CONSTRUCT_KEYS`).
 - **Limits.** Constructs that can produce huge results are capped by fields of `Limits` (named in each entry); exceeding one raises a `LimitExceededError` subclass. See [Security and Limits](Security-and-Limits).
 - **Groups.** The constructs are grouped as `refs`, `eval`, `logic`, `math`, `strings`, `regex` and `collections` (`j_perm.CONSTRUCT_GROUPS`). The same names choose which built-ins an engine installs (`EngineBuilder(core=CorePlugin(constructs=["refs", "logic"]))`, see [Engine-and-Builder](Engine-and-Builder#choosing-the-constructs)) and allow or deny constructs in [Sandboxes](Sandboxes).
 
@@ -120,7 +122,19 @@ engine.apply('/b = raw("${not a template}")', source={}, dest={})
 # → {'b': '${not a template}'}
 ```
 
-Text: `raw(expr)` (the argument is evaluated once, then kept as-is); the flag is `$(/p) raw`.
+The value stays as it is everywhere: inside dicts and lists, and as an argument of other constructs (`{"$if": …, "$then": {"$raw": "${x}"}}` and `{"$concat": [{"$raw": "${x}"}, "!"]}` keep the `${x}`). See [Final values](Evaluation-Modes#final-values).
+
+**`$raw` or `$literal`?** `$raw` does not evaluate the *spec* it wraps; [`$literal`](#literal) evaluates it, but not the *data* it reads. With `/tmpl` = `"Hi ${/name}"`:
+
+| Value | Result |
+|---|---|
+| `{"$ref": "/tmpl"}` | `"Hi Ann"` |
+| `{"$literal": {"$ref": "/tmpl"}}` | `"Hi ${/name}"` |
+| `{"$raw": {"$ref": "/tmpl"}}` | `{"$ref": "/tmpl"}` |
+
+The flag `"$raw": true` keeps only the result of its own construct; the arguments are still evaluated as usual. To read data verbatim throughout an expression, use `$literal`.
+
+Text: `raw(expr)` (the expression as JSON, not evaluated); the flag is `$(/p) raw`.
 
 <a id="literal"></a>
 ### `$literal`

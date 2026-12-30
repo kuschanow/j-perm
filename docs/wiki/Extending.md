@@ -157,7 +157,7 @@ def first_of(node, ctx):
             continue
     return ctx.engine.process_value(node.get("default"), ctx)
 
-engine = EngineBuilder().add_namespace("secrets").add_construct("$first_of", first_of).build()
+engine = EngineBuilder().add_namespace("secrets").add_construct("$first_of", first_of, keys=["default"]).build()
 engine.apply({"/v": {"$first_of": ["/x", "/y"], "default": 0}}, source={"y": 2}, dest={})
 # {'v': 2}
 engine.apply({"$sandbox": {"read": {"deny": ["secrets:"]}},
@@ -167,6 +167,8 @@ engine.apply({"$sandbox": {"read": {"deny": ["secrets:"]}},
 ```
 
 - The key must start with `$`. Construct dispatch reports it under the `constructs` sandbox kind, and it does not count against `max_operations`.
+- `keys=[…]` declares the auxiliary keys the construct accepts. With it, a misspelled one (`{"$first_of": […], "defualt": 0}`) raises `ValueError`; without it, the keys are not checked.
+- If an argument evaluated with `process_value` is a [final value](Evaluation-Modes#final-values) (`$raw`, `$literal`), the result of the construct is final too. Nothing has to be done for that.
 - For an async engine, register an `async def` twin via `factory=lambda bctx: …`. The async dispatcher awaits a result only if it is awaitable, so a plain sync function works on both engines when it never evaluates anything that needs awaiting.
 - Inside a construct, `ctx.dest` is the real document and `ctx.value` is the value being evaluated. Do not write to either; return the result.
 - A construct that turns *spec text* into spec (as `${= …}` does) returns `DeferredValue(spec, finish=None)`. The engine evaluates `spec` right away (even in literal mode) and applies `finish(result)`.
@@ -327,7 +329,7 @@ c = engine.compile(spec)
 c.steps[0].nested["markup"]._pipeline is engine.get_pipeline("markup")   # True
 c.apply(source={"name": "Bob"}, dest={})                     # {'html': '**Bob**'}
 engine.apply({"/x": {"$b": "not a construct here"}}, source={}, dest={})
-# {'x': {'$b': 'not a construct here'}}                     ← isolated: plain data elsewhere
+# UnknownConstructError: unknown construct '$b' …            ← isolated: unknown elsewhere
 engine.apply(spec, source={"name": "Ada"}, dest={}, policy={"read": {"deny": ["/name"]}})
 # AccessDeniedError: sandbox: read source:/name is not allowed here
 ```

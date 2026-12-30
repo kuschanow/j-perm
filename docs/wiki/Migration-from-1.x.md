@@ -22,6 +22,7 @@ j-perm 2.0 keeps the JSON spec format, and most 1.x specs run unchanged. The bre
 | copies data that holds templates or `$`-constructs (`{"op": "copy"}`, `{"/a": "/b"}`, text `/a <- /b`) and expects them evaluated | `copy` moves data unevaluated now, even in the default *expand* mode. Read with `$ref` instead — `{"/a": {"$ref": "/b"}}`, text `/a = $(/b)` — which is still re-processed in expand mode, or wrap it in `$expand`. See [Semantics that changed](#semantics-that-changed). |
 | deserializes text with templates / `$`-constructs and expects them evaluated | Evaluate the result explicitly: `{"/data": {"$expand": {"$ref": "@:/data"}}}` (text `/data = expand($(@:/data))`). |
 | has dicts keyed `$concat`, `$expand`, `$literal`, `$sandbox` or `$coalesce` meant as plain data | Wrap them in `{"$raw": …}`: these are constructs now. |
+| writes other dicts with a `$name` key into a spec as plain data (`{"$oid": …}`, `{"$schema": …}`) | Wrap them in `{"$raw": …}`: an unknown construct in a spec raises `UnknownConstructError`. Dicts that come from source data need nothing. |
 | passes `specials=` / `casters=` / `jmes_options=` | `core=CorePlugin(constructs=...)` / `core=CorePlugin(casters=...)` / `.use(JmesPathPlugin(options=...))`. Options of the language belong to `CorePlugin`; passed to `EngineBuilder` they raise `TypeError` with this hint. |
 | imports `j_perm.factory` | Import from `j_perm` (the builder is `j_perm.builder`, the language `j_perm.core_plugin`). |
 | uses `${?…}` JMESPath templates | Install the `j-perm-jmespath` plugin, or rewrite as `${= …}` expressions. Without the plugin `${?…}` raises. |
@@ -183,6 +184,9 @@ Each row was checked by running the same input on 1.17 and 2.0.
 | `??` in text, with `/a` = `0` / `""` / `false` | `$or`: `5` | null-coalesce `$coalesce`: `0` / `""` / `false` |
 | `??` with `/a` missing | `KeyError` | `5` |
 | Dicts keyed `$coalesce`, `$concat`, `$expand`, `$literal`, `$sandbox` in a spec, `{"/r": {"$concat": ["a", "b"]}}` | not constructs: copied as data, `{"$concat": ["a", "b"]}` | constructs: `"ab"` (`$coalesce`: first non-null value). For the literal dict: `{"$raw": {…}}` |
+| Unknown `$name` key in a value of the spec, `{"/r": {"$lenn": [1]}}` | copied as data | `UnknownConstructError` with "did you mean '$len'?". For the literal dict: `{"$raw": {…}}`. Data read from the source is not checked |
+| Unknown key next to a construct, `{"$ref": "/a", "$defualt": 1}`, `{"$if": true, "then": 1}` | ignored | `ValueError: $ref: unknown key '$defualt' next to it (allowed: $default, $raw)` |
+| `$raw` inside a dict, a list or another construct, `{"/r": {"m": {"$raw": "${/n}"}}}` with `/n` = 5 | evaluated with the surrounding value: `{"m": 5}` | kept: `{"m": "${/n}"}` |
 | `deserialize` of text that holds templates or `$`-constructs, `'{"a": {"$ref": "/n"}, "t": "${/n}"}'` with `/n` = 5 | the parsed value was processed again: `{"a": 5, "t": 5}` | kept as data: `{"a": {"$ref": "/n"}, "t": "${/n}"}`. To evaluate it: `{"$expand": {"$ref": "@:/data"}}` after the step |
 | `$unique`, `distinct` on dicts and lists | unhashable items always kept | compared by value (`[[1],[1],[2]]` → `[[1],[2]]`; key order ignored) |
 | `bool` caster (`${bool:/x}`, `$cast`) | `bool(int(x))`: `"false"` → `ValueError`, `"0"` → `False` | strings are parsed: `true`/`yes`/`on`/`1` → `True`, `false`/`no`/`off`/`0`/`""` → `False` (case-insensitive), any other string → `ValueError`; non-strings use `bool(x)` |
@@ -294,7 +298,7 @@ These matter only if you wrote handlers, pipelines or drove contexts yourself.
 
 ## New in 2.0 (non-breaking)
 
-For orientation, the main additions. None of them changes existing specs, except that the new construct names (`$coalesce`, `$concat`, `$expand`, `$literal`, `$sandbox`) are evaluated where 1.x copied such dicts as data (see [Semantics that changed](#semantics-that-changed)):
+For orientation, the main additions. None of them changes existing specs, except that the new construct names (`$coalesce`, `$concat`, `$expand`, `$literal`, `$sandbox`) are evaluated and unknown `$name` keys are errors where 1.x copied such dicts as data (see [Semantics that changed](#semantics-that-changed)):
 
 - `EngineBuilder`, `.use()` plugins, `Limits` / `Limits.strict()`.
 - Namespaces (`dest:/`, `source:/`, host namespaces via `apply(namespaces=…)`, `op: namespace`). See [Pointers-and-Namespaces](Pointers-and-Namespaces).

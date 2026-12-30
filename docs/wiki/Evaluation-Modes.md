@@ -111,7 +111,7 @@ literal { /a = $(/tmpl) }
 /r = literal($(/tmpl))
 ```
 
-The result of a `$literal` value is **final**. The surrounding expand loop does not evaluate it again, even when it is embedded in a larger value:
+The result of a `$literal` value is [**final**](#final-values). The surrounding expand loop does not evaluate it again, even when it is embedded in a larger value:
 
 ```python
 expand.apply({"/r": {"msg": {"$literal": {"$ref": "/tmpl"}}, "other": {"$ref": "/tmpl"}}},
@@ -150,6 +150,25 @@ expand.apply({"/x": {"$ref": "/obj", "$raw": True}, "/t": {"$ref": "/tmpl", "$ra
              source=src, dest={})
 # → {"x": {"$ref": "/who"}, "t": "Hello ${/who}"}
 ```
+
+See [`$raw` or `$literal`?](Constructs#raw) for choosing between them.
+
+## Final values
+
+The results of `$raw` (both forms), `$literal` and the value form of `$sandbox` are **final**: expand mode does not evaluate them again, wherever they are used in a value.
+
+- **In a dict or list**, only the final part is kept; the rest is evaluated as usual.
+- **As an argument of a construct** (`$if`, `$default`, `$coalesce`, `$add`, `$map` …), the result of the construct is final too. The other arguments are already evaluated by then.
+- **In a string** (`$concat`, `"… ${= literal($(/x))} …"`), the final part stays text.
+
+```python
+expand.apply({"/r": {"$if": True, "$then": {"$raw": "${/who}"}},
+              "/s": {"$concat": [{"$literal": {"$ref": "/tmpl"}}, " / ", {"$ref": "/tmpl"}]}},
+             source=src, dest={})
+# → {"r": "${/who}", "s": "Hello ${/who} / Hello Ann"}
+```
+
+This is a property of the value being computed, not of the data. Once it is written to a document or passed to a function it is data like any other, and reading it with `$ref` evaluates it. A final *pointer* (`{"$ref": {"$raw": "/x"}}`) does not make the data it reads final.
 
 ## Escapes and when they are removed
 

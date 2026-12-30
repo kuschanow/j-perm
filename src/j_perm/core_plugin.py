@@ -27,7 +27,7 @@ from .limits import OPS_LIMITS
 from .registries import RegistryKind
 from .text_values import DEFAULT_RENDERER, TextRenderer
 
-__all__ = ["CorePlugin", "CORE_KINDS", "CORE_OP_KEYS", "TemplatePrefix", "text_functions"]
+__all__ = ["CorePlugin", "CORE_CONSTRUCT_KEYS", "CORE_KINDS", "CORE_OP_KEYS", "TemplatePrefix", "text_functions"]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -35,10 +35,15 @@ __all__ = ["CorePlugin", "CORE_KINDS", "CORE_OP_KEYS", "TemplatePrefix", "text_f
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _add_construct(b: Any, key: str, fn: Any = None, *,
-                   factory: Optional[Factory] = None) -> tuple:
+                   factory: Optional[Factory] = None,
+                   keys: Optional[Iterable[str]] = None) -> tuple:
+    if isinstance(keys, str):
+        raise TypeError(f"add_construct({key!r}): keys takes a collection of names, not a string")
     if not key.startswith("$"):
         raise ValueError(f"construct keys start with '$', got {key!r}")
-    return key, _reg(fn, factory, f"add_construct({key!r})")
+    reg = _reg(fn, factory, f"add_construct({key!r})")
+    reg.extra = {"keys": None if keys is None else frozenset(keys)}
+    return key, reg
 
 
 def _add_text_function(b: Any, fn: Any, /, **kw: Any) -> tuple:
@@ -124,6 +129,12 @@ def _constructs(bctx: BuildContext) -> dict:
             specials["$raw"] = specials.pop("$raw")
         return specials
     return bctx.once("core.constructs", make)
+
+
+def _construct_keys(bctx: BuildContext) -> dict:
+    """construct → the keys allowed next to it, for those that declare them."""
+    return {k: r.extra["keys"] for k, r in bctx.entries("construct").items()
+            if r.extra["keys"] is not None}
 
 
 def _prefixes(bctx: BuildContext) -> dict:
@@ -269,8 +280,10 @@ class CorePlugin:
             keys = (_builtin_construct_keys() if self._constructs is None
                     else select_constructs(self._constructs, _builtin_construct_keys()))
             for key in keys:
-                b.add_construct(key, factory=_builtin_construct(key, self.renderer))
-        b.add_construct("$func", factory=lambda bctx: call_handler(bctx).execute)
+                b.add_construct(key, factory=_builtin_construct(key, self.renderer),
+                                keys=CORE_CONSTRUCT_KEYS.get(key, ()))
+        b.add_construct("$func", factory=lambda bctx: call_handler(bctx).execute,
+                        keys=CORE_CONSTRUCT_KEYS["$func"])
 
         # evaluation mode: $literal (step block and value construct) + the
         # escape removal used by *expand* mode
@@ -280,14 +293,15 @@ class CorePlugin:
         b.add_op("$literal", factory=lambda bctx: sc.literal_step_handler(bctx.is_async),
                  matcher=KeyMatcher("$literal"))
         b.add_construct("$literal", factory=lambda bctx: (
-            sc.literal_construct_async if bctx.is_async else sc.literal_construct))
+            sc.literal_construct_async if bctx.is_async else sc.literal_construct), keys=())
         b.add_unescape_rule("template", template_unescape, priority=0)
 
         # sandboxes and namespaces
         b.add_op("$sandbox", factory=lambda bctx: sc.sandbox_step_handler(bctx.is_async),
                  matcher=KeyMatcher("$sandbox"))
         b.add_construct("$sandbox", factory=lambda bctx: (
-            sc.sandbox_construct_async if bctx.is_async else sc.sandbox_construct))
+            sc.sandbox_construct_async if bctx.is_async else sc.sandbox_construct),
+                        keys=CORE_CONSTRUCT_KEYS["$sandbox"])
         b.add_op("namespace", factory=simple(sc.NamespaceHandler, sc.AsyncNamespaceHandler))
         _install_restrictions(b)
         _declare_core_op_keys(b)
@@ -306,7 +320,7 @@ def _install_value_handlers(b: EngineBuilder, renderer: Callable[[Any], str]) ->
     b.add_value_handler(
         "special", priority=10,
         factory=lambda bctx: _mode(bctx, SpecialResolveHandler, AsyncSpecialResolveHandler)(
-            _constructs(bctx)),
+            _constructs(bctx), node_keys=_construct_keys(bctx)),
         matcher_factory=lambda bctx: SpecialMatcher(set(_constructs(bctx))))
     b.add_value_handler(
         "template", priority=8, matcher=TemplMatcher(),
@@ -316,7 +330,8 @@ def _install_value_handlers(b: EngineBuilder, renderer: Callable[[Any], str]) ->
             max_result_length=bctx.limits.ops.template_max_result))
     b.add_value_handler(
         "container", priority=5,
-        factory=lambda bctx: _mode(bctx, RecursiveDescentHandler, AsyncRecursiveDescentHandler)(),
+        factory=lambda bctx: _mode(bctx, RecursiveDescentHandler, AsyncRecursiveDescentHandler)(
+            frozenset(_constructs(bctx))),
         matcher_factory=lambda bctx: ContainerMatcher(set(_constructs(bctx))))
     handlers = b.entries("value_handler")
     return {n: handlers[n] for n in ("special", "template", "container", "identity") if n in handlers}
@@ -435,6 +450,16 @@ _CONSTRUCTS: dict[str, tuple[str, dict[str, str]]] = {
     "$raw": ("raw_handler", {}),
 }
 
+
+#: the keys the core constructs accept next to their own (besides ``$raw``);
+#: a construct that is not listed accepts none
+CORE_CONSTRUCT_KEYS: dict[str, tuple[str, ...]] = {
+    "$ref": ("$default",),
+    "$eval": ("$select",),
+    "$if": ("$then", "$else"),
+    "$func": ("args",),
+    "$sandbox": ("value",),
+}
 
 _W = ("path", "create", "extend")           # write options shared by data ops
 _SRC = ("from", "value", "default")         # where a data op reads its input

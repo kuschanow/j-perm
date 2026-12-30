@@ -1,6 +1,6 @@
 from typing import Any
 
-from ..core import ActionHandler, catching, ActionMatcher, Compound, CompiledSpec, ExecutionContext
+from ..core import ActionHandler, catching, data_args, ActionMatcher, Compound, CompiledSpec, ExecutionContext
 from ..errors import FATAL_ERRORS, JPermError, LimitRecursionError, python_stack_exhausted
 from .signals import ReturnSignal, ExitSignal
 
@@ -181,7 +181,8 @@ class CallHandler(ActionHandler):
         ctx.engine.guard(ctx, "functions", function_name)
 
         # Process arguments through value pipeline
-        args = [ctx.engine.process_value(arg, ctx) for arg in raw_args]
+        args_ctx = data_args(ctx)
+        args = [ctx.engine.process_value(arg, args_ctx) for arg in raw_args]
 
         # Track function call depth to prevent stack overflow
         call_stack = ctx.metadata.get('_function_call_stack', [])
